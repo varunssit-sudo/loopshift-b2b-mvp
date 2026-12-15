@@ -60,7 +60,7 @@ const IC = {
   package:'<path d="M16.5 9.4 7.55 4.24"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" x2="12" y1="22" y2="12"/>',
   lock:'<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'
 };
-UI.icon = (n,cls)=>'<svg class="ic '+(cls||'')+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(IC[n]||'')+'</svg>';
+UI.icon = (n,cls)=>'<svg class="ic '+(n==='sparkles'?'ic-ai ':'')+(cls||'')+'" viewBox="0 0 24 24" fill="none" stroke="'+(n==='sparkles'?'url(#ls-ai)':'currentColor')+'" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(IC[n]||'')+'</svg>';
 
 /* ---------- product thumbnails (drawn by selling unit, coloured by category) ---------- */
 UI.thumb = function(p, size){

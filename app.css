@@ -141,6 +141,10 @@ input[type=checkbox]{height:18px;width:18px;accent-color:var(--color-primary);pa
 .note{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-radius:var(--radius-md);background:var(--color-info-soft);font-size:var(--text-sm);margin-bottom:14px}
 .note.warn{background:var(--color-warning-soft)} .note.bad{background:var(--color-danger-soft)} .note.ok{background:var(--color-success-soft)} .note.info{background:var(--color-info-soft)}
 .note .ic{margin-top:1px}
+/* AI sparkle: the only icon allowed the navy-to-mint gradient */
+.ai-s1{stop-color:var(--color-primary)} .ai-s2{stop-color:var(--mint-500)}
+[data-theme="dark"] .ai-s2{stop-color:var(--color-accent)}
+.btn.primary .ic-ai,.pulse .ic-ai,button:disabled .ic-ai{stroke:currentColor}
 .chip{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:var(--radius-full);font-size:var(--text-xs);font-weight:500;white-space:nowrap;background:var(--color-surface-2);color:var(--color-text-secondary);vertical-align:middle}
 .chip.muted{background:var(--color-surface-2);color:var(--color-text-muted)}
 .chip.ok{background:var(--color-success-soft);color:var(--color-success)}
@@ -181,7 +185,8 @@ input[type=checkbox]{height:18px;width:18px;accent-color:var(--color-primary);pa
 .chart{width:100%;height:auto;display:block}
 .chart .bar{fill:var(--color-primary);opacity:.85}
 .chart .bar:hover{opacity:1}
-.chart .bar.hl{fill:var(--color-accent)}
+.chart .bar.hl{fill:var(--color-primary);opacity:1}
+.chart:has(.bar.hl) .bar:not(.hl){opacity:.45}
 .chart .grid{stroke:var(--color-border);stroke-dasharray:3 3}
 .chart .axis{fill:var(--color-text-muted);font-size:11px;font-family:var(--font-sans)}
 .spark{display:block}
@@ -285,7 +290,12 @@ input[type=checkbox]{height:18px;width:18px;accent-color:var(--color-primary);pa
 .sheet{background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);padding:20px;box-shadow:var(--shadow-sm)}
 .sheet-h{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;padding-bottom:14px;border-bottom:2px solid var(--color-text);margin-bottom:6px}
 .sheet-h h2{font-family:var(--font-mono);font-size:var(--text-xl);margin:4px 0}
-.sheet-brand{display:flex;align-items:center;gap:8px;font-size:var(--text-xs);color:var(--color-text-muted);text-transform:uppercase;letter-spacing:.06em}
+.sheet-brand{display:flex;align-items:center;gap:10px;font-size:var(--text-xs);color:var(--color-text-muted);text-transform:uppercase;letter-spacing:var(--tracking-caps,.08em);margin-bottom:6px}
+.sheet-brand img{height:20px;width:auto;display:block}
+.sheet-brand .logo-dark{display:none}
+[data-theme="dark"] .sheet-brand .logo-light{display:none}
+[data-theme="dark"] .sheet-brand .logo-dark{display:block}
+.sheet-kind{padding-left:10px;border-left:1px solid var(--color-border-strong)}
 .sheet-meta{display:grid;grid-template-columns:repeat(2,auto);gap:2px 24px;font-size:var(--text-sm);align-content:start}
 .sheet-note{grid-column:1/-1;margin-top:4px;padding:4px 8px;background:var(--color-warning-soft);border-radius:var(--radius-sm)}
 .sheet-t td{padding:8px 8px;font-size:var(--text-md)}
@@ -316,7 +326,7 @@ tr.ps-msg td{padding-top:0;border-top:0}
 .modal-b ul{padding-left:18px}
 .modal-f{display:flex;justify-content:flex-end;gap:8px;padding:12px 20px 18px;border-top:1px solid var(--color-border)}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:200;padding:10px 16px;border-radius:var(--radius-md);background:var(--ink-900);color:#fff;font-size:var(--text-sm);box-shadow:var(--shadow-lg);max-width:90vw}
-.toast.ok{background:var(--mint-800)} .toast.warn{background:#8a5a00} .toast.bad{background:var(--color-danger)}
+.toast.ok{background:var(--color-success)} .toast.warn{background:var(--color-warning)} .toast.bad{background:var(--color-danger)}
 [data-theme="dark"] .toast{background:var(--ink-100);color:var(--ink-900)}
 
 /* ---------- responsive ---------- */
@@ -349,7 +359,16 @@ tr.ps-msg td{padding-top:0;border-top:0}
 /* ---------- print (picking sheets) ---------- */
 @media print{
   @page{size:A4;margin:10mm}
-  body{background:#fff;color:#000}
+  /* Paper is always the light brand theme, even when the screen is in dark mode */
+  :root,[data-theme="dark"]{--color-bg:#FFFFFF;--color-surface:#FFFFFF;--color-surface-2:#EEF1F6;--color-border:#CBD2DE;--color-border-strong:#9AA3B8;
+    --color-text:#0B1020;--color-text-secondary:#3A4256;--color-text-muted:#5B6478;--color-primary:#224084;--color-primary-soft:#EEF2FA;--color-on-primary:#FFFFFF;
+    --color-success:#15803D;--color-success-soft:#ECFDF3;--color-warning:#B45309;--color-warning-soft:#FEF6E7;--color-danger:#C9263D;--color-danger-soft:#FEF0F2;
+    --color-info:#224084;--color-info-soft:#EEF2FA}
+  html,body{background:#fff;color:#000}
+  .sheet{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .sheet-brand .logo-light{display:block!important}
+  .sheet-brand .logo-dark{display:none!important}
+  .sheet-h{border-bottom-color:#224084}
   .top,#nav,.no-print,.stale,.toast,.modal-wrap{display:none!important}
   .layout{display:block}
   .page{padding:0;max-width:none}

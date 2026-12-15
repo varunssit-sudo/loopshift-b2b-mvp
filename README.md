@@ -48,6 +48,7 @@ TallyPrime, WhatsApp, marketing automation, automatic purchase orders, advanced 
 
 - `index.html` – page shell
 - `tokens.css` – LoopShift brand tokens (single source for colours, fonts, radii)
+- `manifest.webmanifest`, `assets/` – LoopShift logo lockups (navy and white), app icons and favicon from the brand guide
 - `app.css` – layout and components
 - `data.js` – sample data generator (seeded, so the same day gives the same data)
 - `engine.js` – ordering engine, pricing, inventory ledger and intelligence
