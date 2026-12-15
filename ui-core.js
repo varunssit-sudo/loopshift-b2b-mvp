@@ -141,7 +141,7 @@ UI.searchProducts = function(q, opt){
 /* ---------- navigation ---------- */
 const NAV = [
   {g:'Dashboard', icon:'dashboard', area:'dashboard', items:[['dashboard','Dashboard']]},
-  {g:'Orders', icon:'orders', area:'orders', items:[['orders','All orders'],['order-new','Create order'],['upload','Handwritten upload'],['review','Review queue']]},
+  {g:'Orders', icon:'orders', area:'orders', items:[['orders','All orders'],['order-new','Create order'],['upload','Handwritten upload'],['review','Review queue'],['learning','Handwriting learning']]},
   {g:'Products', icon:'products', area:'products', items:[['catalogue','Catalogue'],['categories','Categories'],['price-lists','Price lists']]},
   {g:'Customers', icon:'customers', area:'customers', items:[['customers','Profiles'],['customer-pricing','Pricing']]},
   {g:'Inventory', icon:'inventory', area:'inventory', items:[['stock','Stock overview'],['adjustments','Adjustments and receipts'],['movements','Movements'],['reservations','Reservations']]},
@@ -176,7 +176,7 @@ function navHtml(cur){
 /* ---------- routes ---------- */
 const ROUTES = [ // [prefix, view, area]
   ['dashboard','dashboard','dashboard'],['orders','orders','orders'],['order-new','orderEdit','orders'],['order-edit','orderEdit','orders'],['order','order','orders'],
-  ['upload','upload','orders'],['review','review','orders'],
+  ['upload','upload','orders'],['review','review','orders'],['learning','learning','orders'],
   ['catalogue','catalogue','products'],['product-new','productEdit','products'],['product','product','products'],['categories','categories','products'],['price-lists','priceLists','products'],
   ['customers','customers','customers'],['customer-new','customerEdit','customers'],['customer-pricing','customerPricing','customers'],['customer','customer','customers'],
   ['stock','stock','inventory'],['adjustments','adjustments','inventory'],['movements','movements','inventory'],['reservations','reservations','inventory'],

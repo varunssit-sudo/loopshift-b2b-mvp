@@ -146,7 +146,7 @@ V.order = function(id, key){
   </div>
   <div class="side">
    ${o.image?`<div class="card"><div class="card-h"><h2>Original note</h2></div><img class="note-img" src="${o.image}" alt="Uploaded handwritten order"></div>`:''}
-   ${o.ai?`<div class="card ai-card"><div class="card-h"><h2>${UI.icon('sparkles')} Reading</h2></div><p>${o.ai.auto} of ${o.ai.lines} lines matched without changes${o.ai.corrected?`, ${o.ai.corrected} corrected`:''}.</p>${o.ai.mode?`<p class="muted small">${o.ai.mode==='claude'?'Read by Claude ('+esc(o.ai.model||'')+')':o.ai.mode==='demo'?'Sample reading (no API key)':'Typed text matched in the browser'}</p>`:''}</div>`:''}
+   ${o.ai?`<div class="card ai-card"><div class="card-h"><h2>${UI.icon('sparkles')} Reading</h2></div><p>${o.ai.auto} of ${o.ai.lines} lines matched without changes${o.ai.learned?`, ${o.ai.learned} of them linked from earlier fixes`:''}${o.ai.corrected?`, ${o.ai.corrected} corrected`:''}.</p>${o.ai.mode?`<p class="muted small">${o.ai.mode==='claude'?'Read by Claude ('+esc(o.ai.model||'')+')':o.ai.mode==='demo'?'Sample reading (no API key)':'Typed text matched in the browser'}</p>`:''}</div>`:''}
    ${!portal?`<div class="card"><div class="card-h"><h2>Customer</h2></div><p><b>${esc(c.name)}</b><br><span class="muted">${esc(c.contact||'')} ${c.phone?'· '+esc(c.phone):''}</span></p><p class="small">${esc(c.ship==='Same as billing'?c.bill:c.ship)}</p>${c.gstin?`<p class="small muted">GSTIN ${esc(c.gstin)}</p>`:''}${c.credit?`<div class="small">Credit used ${UI.money(c.outstanding)} of ${UI.money(c.credit)}</div>${UI.hbar(c.outstanding,c.credit,c.outstanding>c.credit?'bad':'')}`:''}</div>`:''}
    ${o.pack?`<div class="card"><div class="card-h"><h2>Packing record</h2></div><p class="small">${esc(o.pack.pkgs)} · packed by ${esc(o.pack.by)} · ${UI.dt(o.pack.ts)}${o.pack.note?'<br>'+esc(o.pack.note):''}</p></div>`:''}
    ${o.disp?`<div class="card"><div class="card-h"><h2>Dispatch</h2></div><p class="small">${esc(o.disp.vehicle)} ${o.disp.driver?'· '+esc(o.disp.driver):''} · ${UI.dt(o.disp.ts)}${o.disp.invoice?'<br>Invoice '+esc(o.disp.invoice):''}</p></div>`:''}
@@ -342,18 +342,35 @@ A['up-read']=async el=>{
     } else if(s.src && s.src.startsWith('s')){
       mode='demo'; await new Promise(r=>setTimeout(r,1400));
       const n=LS.SAMPLE_NOTES.find(x=>x.id===s.src); cust=(E.customers().find(c=>c.name===n.cust)||{}).id||'';
-      lines=n.expect.map(([hint,q,conf],i)=>{ const raw=n.lines[i]; const m=E.match(raw,6); let sku, cf=conf;
-        if(m[0]&&m[0].learned){ sku=m[0].sku; cf=0.97; } else sku=(E.match(hint,1)[0]||{}).sku;
+      lines=n.expect.map(([hint,q,conf],i)=>{ const raw=n.lines[i]; const m=E.match(raw,6); const sku=(E.match(hint,1)[0]||{}).sku, cf=conf;
         return {raw, sku, q, conf:cf, cands:[...new Set([sku].concat(m.map(x=>x.sku)))]}; });
     } else {
       throw new Error(portal?'In this demo, try one of the three sample notes or type the lines.':'Reading your own photos needs a Claude API key. Add one in Configuration, or type the lines instead.');
     }
+    if(!portal && !s.cust) s.cust=cust;
+    applyLearning(lines, portal?E.session().cust:s.cust);
     lines.forEach(l=>{ l.orig=l.sku; l.ok=false; });
-    s.lines=lines; s.mode=mode; if(!portal && !s.cust) s.cust=cust; s.status='done';
-    s.msg = `${lines.length} lines read.`;
+    s.lines=lines; s.mode=mode; s.status='done';
+    const nl=lines.filter(l=>l.learn&&l.learn.auto).length;
+    s.msg = `${lines.length} lines read.`+(nl?` ${nl} linked from earlier fixes.`:'');
   }catch(e){ console.error(e); s.status='error'; s.msg=e.message||String(e); }
   UI.rerender();
 };
+/* the learning loop: writing that admins have fixed the same way enough times links itself before review */
+function applyLearning(lines, cust){
+  lines.forEach(l=>{
+    if(l.manual) return; const lk=E.learnLookup(l.raw, cust); l.learn=lk||null; if(!lk) return;
+    if(lk.auto){ if(l.sku && l.sku!==lk.sku) l.aiSku=l.sku; l.sku=lk.sku; l.conf=Math.max(lk.conf, l.aiSku?0:l.conf); }
+    l.cands=[...new Set([l.sku, lk.sku].concat(l.cands||[]))].filter(Boolean);
+  });
+  // usual replacements: when the written product is short and the same swap has been made often enough, send the usual one
+  lines.forEach(l=>{
+    if(l.manual || !l.sku) return; if(E.bal(l.sku).A>=l.q) return;
+    const sub=E.subsFor(l.sku).find(x=>x.auto && E.bal(x.sku).A>=l.q); if(!sub) return;
+    l.subFor=l.sku; l.subCount=sub.count; l.subIds=sub.ids; l.sku=sub.sku; l.cands=[...new Set([l.sku, l.subFor].concat(l.cands||[]))];
+  });
+}
+UI.applyLearning=applyLearning;
 async function aiRead(dataUrl, key){
   const mod=await import('https://esm.sh/@anthropic-ai/sdk@1.14.0');
   const Anthropic=mod.default||mod.Anthropic;
@@ -394,18 +411,25 @@ function upReview(s, portal){
     const changed=l.sku!==l.orig; const resolved=band==='high'||l.ok||changed;
     if(!p || !(l.q>0) || (band==='low'&&!resolved)) need++;
     if(p){ taxable+=pr.price*l.q; tax+=pr.price*l.q*p.gst/100; }
+    const lk=l.learn; const auto=lk&&lk.auto&&lk.sku===l.sku&&!changed;
+    const lp=lk?E.product(lk.sku):null;
+    const subs=p&&b.A<l.q?E.subsFor(l.sku).filter(x=>x.sku!==l.sku&&E.bal(x.sku).A>=l.q).slice(0,1):[];
     const issues=[]; if(!p) issues.push('No product matched'); if(p&&b.A<l.q) issues.push(b.A<=0?'Out of stock':'Only '+UI.q(b.A)+' available'); if(!(l.q>0)) issues.push('Quantity missing');
     return `<div class="rv-l rv-${changed?'fixed':band} ${resolved?'':'unres'}">
-      <div class="rv-raw"><span class="hand">${esc(l.raw)}</span>${l.reading&&l.reading!==l.raw?`<span class="muted small">${esc(l.reading)}</span>`:''}${changed?'<span class="chip ok">Corrected</span>':UI.confChip(l.conf)}${l.note?`<span class="muted small">${esc(l.note)}</span>`:''}</div>
+      <div class="rv-raw"><span class="hand">${esc(l.raw)}</span>${l.reading&&l.reading!==l.raw?`<span class="muted small">${esc(l.reading)}</span>`:''}${changed?'<span class="chip ok">Corrected</span>':auto?`<span class="chip learn" title="Fixed to this product ${lk.count} time${lk.count>1?'s':''} before${lk.sim<1?', similar writing ('+Math.round(lk.sim*100)+'%)':''}">${UI.icon('sparkles')}Learned · ${lk.count}×</span>`:UI.confChip(l.conf)}${l.note&&!auto?`<span class="muted small">${esc(l.note)}</span>`:''}
+      ${l.subFor&&l.sku!==l.subFor&&!changed&&E.product(l.subFor)?`<span class="chip learn">${UI.icon('sparkles')}Usual replacement · ${l.subCount}×</span><span class="muted small">${esc(E.product(l.subFor).name)} is short, so the usual replacement is chosen</span>`:''}
+      ${auto&&l.aiSku&&E.product(l.aiSku)?`<span class="muted small">The reading suggested ${esc(E.product(l.aiSku).name)}</span>`:''}
+      ${lk&&!lk.auto&&lp&&!changed?`<span class="learn-hint small">${UI.icon('sparkles')}${lk.contested?'This writing was fixed to different products before, last to ':'Fixed to '}${esc(lp.name)}${lk.contested?'':' '+lk.count+'× before'}${lk.need&&!lk.contested?`. ${lk.need} more fix${lk.need>1?'es':''} and it links itself`:''}.${l.sku!==lk.sku?` <button class="lnk" data-act="rv-hint" data-i="${i}">Use it</button>`:''}</span>`:''}</div>
       <div class="rv-match">${p?UI.thumb(p,36):'<span class="thumb-empty">?</span>'}<select data-on="rv-sku" data-i="${i}" aria-label="Product">${p?'':'<option value="">Choose a product</option>'}${[...new Set((l.cands||[]).concat(l.sku?[l.sku]:[]))].map(sku=>{const x=E.product(sku);return x?`<option value="${sku}" ${sku===l.sku?'selected':''}>${esc(x.name)} · ${sku}</option>`:''}).join('')}<option value="__search">Search the catalogue…</option></select></div>
       <div class="rv-q"><input type="number" min="0" step="any" value="${l.q}" data-on="rv-q" data-i="${i}" aria-label="Quantity"><span class="muted small">${p?esc(p.sellUnit):''}</span></div>
       <div class="rv-p r">${p?`<b>${UI.m2(pr.price*l.q)}</b><div class="muted small">${UI.m2(pr.price)} · ${esc(pr.source)}</div>`:''}</div>
       <div class="rv-a">${band!=='high'&&!changed&&p?`<label class="tick"><input type="checkbox" data-on="rv-ok" data-i="${i}" ${l.ok?'checked':''}>Correct</label>`:''}<button class="icon-btn" data-act="rv-del" data-i="${i}" aria-label="Remove line">${UI.icon('x')}</button></div>
-      ${issues.length?`<div class="rv-iss">${UI.icon('alert')}${esc(issues.join(' · '))}</div>`:''}
+      ${changed&&l.orig?`<div class="rv-why"><label class="small">Why the change<select data-on="rv-why" data-i="${i}"><option value="correct" ${l.why!=='replace'?'selected':''}>Misread or wrong match</option><option value="replace" ${l.why==='replace'?'selected':''}>Replacement for ${esc((E.product(l.orig)||{}).name||'the written item')}</option></select></label></div>`:''}
+      ${issues.length?`<div class="rv-iss">${UI.icon('alert')}${esc(issues.join(' · '))}${subs.length?` <button class="lnk" data-act="rv-sub" data-i="${i}" data-sku="${subs[0].sku}">Send ${esc(E.product(subs[0].sku).name)} instead</button> <span class="muted">(usual replacement, ${subs[0].count}×)</span>`:''}</div>`:''}
     </div>`; }).join('');
   const auto=s.lines.filter(l=>l.conf>=cfg.confHigh&&l.sku===l.orig).length;
   const cc=cust?E.creditCheck(cust,taxable+tax):{ok:true};
-  return `<div class="rv-sum"><span class="chip conf conf-high">${auto} matched</span><span class="chip conf conf-medium">${s.lines.filter(l=>l.conf>=cfg.confLow&&l.conf<cfg.confHigh&&l.sku===l.orig).length} to check</span><span class="chip conf conf-low">${s.lines.filter(l=>l.conf<cfg.confLow&&l.sku===l.orig).length} low</span><span class="chip ok">${s.lines.filter(l=>l.sku!==l.orig).length} corrected</span></div>
+  return `<div class="rv-sum"><span class="chip conf conf-high">${auto} matched</span><span class="chip conf conf-medium">${s.lines.filter(l=>l.conf>=cfg.confLow&&l.conf<cfg.confHigh&&l.sku===l.orig).length} to check</span><span class="chip conf conf-low">${s.lines.filter(l=>l.conf<cfg.confLow&&l.sku===l.orig).length} low</span><span class="chip ok">${s.lines.filter(l=>l.sku!==l.orig).length} corrected</span>${(n=>n?`<span class="chip learn">${UI.icon('sparkles')}${n} learned</span>`:'')(s.lines.filter(l=>l.learn&&l.learn.auto&&l.sku===l.orig).length)}</div>
    <div class="rv">${rows}</div>
    <button class="btn sm" data-act="rv-add">${UI.icon('plus')}Add a line the reading missed</button>
    <div class="totals"><div><span>Taxable value</span><b>${UI.m2(taxable)}</b></div><div><span>GST</span><b>${UI.m2(tax)}</b></div><div class="grand"><span>Total</span><b>${UI.m2(taxable+tax)}</b></div></div>
@@ -413,12 +437,15 @@ function upReview(s, portal){
    ${!cc.ok&&!portal?`<div class="note warn">${UI.icon('alert')}<span>This takes the customer ${UI.money(cc.over)} over their credit limit.</span></div>`:''}
    ${need?`<div class="note warn">${UI.icon('alert')}<span>${need} line${need>1?'s need':' needs'} a product, a quantity or a check before the order can go ahead.</span></div>`:''}
    <div class="btn-row">${portal?'':`<button class="btn" data-act="rv-save" data-v="draft" ${cust?'':'disabled'}>Save as draft</button>`}<button class="btn primary" data-act="rv-save" data-v="go" data-portal="${portal?1:''}" ${cust&&!need?'':'disabled'}>${UI.icon('check')}${portal?'Send order for approval':'Create and confirm order'}</button></div>
-   <p class="muted small">Corrections are remembered, so the same handwriting matches next time.</p>`;
+   <p class="muted small">${cfg.learnOn===false?'Learning from fixes is switched off in Configuration.':`Every fix is remembered. After ${E.learnAutoAt()} matching fix${E.learnAutoAt()>1?'es':''}, the same or similar writing links itself. <a href="#learning">See what has been learned</a>`}</p>`;
 }
 function curUp(){ return upState(location.hash.includes('portal-upload')); }
 const rerev=()=>{ const s=curUp(); part('up-review', upReview(s, location.hash.includes('portal-upload'))); };
 ON['rv-sku']=el=>{ const s=curUp(); const i=+el.dataset.i; if(el.value==='__search'){ pickProduct(sku=>{ s.lines[i].sku=sku; if(!s.lines[i].cands.includes(sku)) s.lines[i].cands.unshift(sku); rerev(); }); el.value=s.lines[i].sku||''; return; } s.lines[i].sku=el.value||null; rerev(); };
 ON['rv-q']=el=>{ curUp().lines[+el.dataset.i].q=+el.value||0; rerev(); };
+ON['rv-why']=el=>{ curUp().lines[+el.dataset.i].why=el.value; };
+A['rv-hint']=el=>{ const l=curUp().lines[+el.dataset.i]; if(l.learn){ l.sku=l.learn.sku; l.why='correct'; } rerev(); };
+A['rv-sub']=el=>{ const l=curUp().lines[+el.dataset.i]; l.sku=el.dataset.sku; l.why='replace'; if(!l.cands.includes(l.sku)) l.cands.unshift(l.sku); rerev(); };
 ON['rv-ok']=el=>{ curUp().lines[+el.dataset.i].ok=el.checked; rerev(); };
 A['rv-del']=el=>{ curUp().lines.splice(+el.dataset.i,1); rerev(); };
 A['rv-add']=()=>pickProduct(sku=>{ curUp().lines.push({raw:'(added by hand)',sku,orig:null,q:1,conf:1,cands:[sku],ok:true,manual:true}); rerev(); });
@@ -428,8 +455,14 @@ A['rv-save']=el=>{
   const auto=s.lines.filter(l=>!l.manual&&l.conf>=cfg.confHigh&&l.sku===l.orig).length;
   const corrected=s.lines.filter(l=>!l.manual&&l.sku!==l.orig).length;
   const o=E.createOrder({cust:s.cust, ch:'handwritten', lines:lines.map(l=>({sku:l.sku,q:l.q,raw:l.raw,conf:l.sku===l.orig?l.conf:1})), reviewed: el.dataset.v==='go', fromPortal:portal, status: el.dataset.v==='draft'?'Draft':undefined,
-    image:s.image||undefined, ai:{lines:s.lines.filter(l=>!l.manual).length, auto, corrected, mode:s.mode, model:s.mode==='claude'?cfg.aiModel:''}});
-  s.lines.filter(l=>!l.manual && l.sku && (l.sku!==l.orig || (l.ok && l.conf<cfg.confHigh))).forEach(l=>E.learnAlias(l.sku, l.raw));
+    image:s.image||undefined, ai:{lines:s.lines.filter(l=>!l.manual).length, auto, corrected, learned:s.lines.filter(l=>l.learn&&l.learn.auto&&l.sku===l.orig).length, mode:s.mode, model:s.mode==='claude'?cfg.aiModel:''}});
+  if(cfg.learnOn!==false) s.lines.filter(l=>!l.manual && l.sku).forEach(l=>{
+    if(l.sku!==l.orig && l.subFor && l.sku===l.subFor) return;            // put back the product they wrote
+    if(l.sku!==l.orig) E.learnFrom(l.raw, l.sku, {from:l.subFor||l.orig, kind:l.why==='replace'?'replace':'correct', cust:s.cust});
+    else if((l.ok && l.conf<cfg.confHigh) || (el.dataset.v==='go' && l.learn && !l.learn.auto && l.learn.sku===l.sku)) E.learnFrom(l.raw, l.sku, {kind:'confirm', cust:s.cust});   // a ticked line, or a learned suggestion kept on a confirmed order
+    else if(l.subFor && l.subIds) l.subIds.forEach(id=>E.learnUsed(id));
+    else if(l.learn && l.learn.auto && l.learn.sku===l.sku) E.learnUsed(l.learn.id);
+  });
   UI.state[portal?'upP':'up']=null;
   UI.toast(o.st==='Confirmed'?o.id+' confirmed and stock reserved':o.st==='Pending approval'?'Order '+o.id+' sent for approval':o.id+' saved as draft','ok');
   UI.go((portal?'my-order-':'order-')+o.id);

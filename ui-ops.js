@@ -6,7 +6,7 @@ const DAY=864e5;
 const part=(id,html)=>{ const el=document.getElementById(id); if(el) el.innerHTML=html; };
 const catName=id=>(E.cat(id)||{}).name||id;
 const editInv=()=>UI.can('inventory')===true;
-const opsInit=()=>{ UI.state.cat={q:'',cat:'',view:'grid',n:60,active:'1'}; UI.state.cu={q:'',cat:''}; UI.state.cp={q:'',only:false}; UI.state.so={q:'',cat:'',flt:'',n:80}; UI.state.mv={type:'',days:7,n:150}; UI.state.cl={c:'',q:''}; UI.state.rp={a:''}; UI.state.rs={days:30}; UI.state.au={q:''}; };
+const opsInit=()=>{ UI.state.cat={q:'',cat:'',view:'grid',n:60,active:'1'}; UI.state.cu={q:'',cat:''}; UI.state.cp={q:'',only:false}; UI.state.so={q:'',cat:'',flt:'',n:80}; UI.state.mv={type:'',days:7,n:150}; UI.state.cl={c:'',q:''}; UI.state.rp={a:''}; UI.state.rs={days:30}; UI.state.au={q:''}; UI.state.lr={q:'',f:''}; };
 opsInit(); UI.stateInit.push(opsInit);
 const daysTxt=d=>d==null?'No demand':d>=999?'999+':Math.max(0,Math.round(d))+'';
 
@@ -61,7 +61,7 @@ V.product=function(sku){
     <div class="card-h"><h2>Stock age</h2></div><div class="ageing">${['0–30','31–60','61–90','90+'].map((l,i)=>`<div><span class="muted small">${l} days</span><b>${UI.q(ag[i])}</b></div>`).join('')}</div></div>
   </div>
   <div class="grid2">
-   <div class="card"><div class="card-h"><h2>Details</h2></div><dl class="dl"><dt>Pack</dt><dd>${p.packSize} ${p.packUnit} per ${esc(p.sellUnit)}</dd><dt>List price</dt><dd>${UI.m2(p.price)}</dd><dt>GST</dt><dd>${p.gst}%</dd><dt>Store zone</dt><dd>${esc(p.zone)}</dd><dt>Aliases</dt><dd>${esc((p.aliases||[]).join(', '))||'None'}</dd><dt>Learned from handwriting</dt><dd>${learned.length?learned.map(a=>`<span class="chip">${esc(a)}</span>`).join(' '):'None yet'}</dd></dl></div>
+   <div class="card"><div class="card-h"><h2>Details</h2></div><dl class="dl"><dt>Pack</dt><dd>${p.packSize} ${p.packUnit} per ${esc(p.sellUnit)}</dd><dt>List price</dt><dd>${UI.m2(p.price)}</dd><dt>GST</dt><dd>${p.gst}%</dd><dt>Store zone</dt><dd>${esc(p.zone)}</dd><dt>Aliases</dt><dd>${esc((p.aliases||[]).join(', '))||'None'}</dd><dt>Learned from handwriting</dt><dd>${learned.length?learned.map(e=>`<span class="chip ${E.isAuto(e)?'learn':''}" title="${e.count} fix${e.count>1?'es':''}${E.isAuto(e)?', links itself':''}">${esc(e.key)} · ${e.count}×${UI.can('orders')?`<button class="chip-x" data-act="learn-del" data-id="${e.id}" aria-label="Forget ${esc(e.key)}">${UI.icon('x')}</button>`:''}</span>`).join(' '):'None yet'}</dd></dl></div>
    <div class="card"><div class="card-h"><h2>Recent movements</h2><a class="link" href="#movements-${sku}">All</a></div>${ledgerTable(tx,false)}</div>
   </div></div>`;
 };
@@ -439,7 +439,9 @@ V.config=function(){
    <div class="card-h"><h2>Inventory intelligence</h2></div><div class="form-grid">
    ${num('reviewDays','Review period (days)')}${num('fastPct','Fast: sold on at least (% of days)')}${num('mediumPct','Medium: sold on at least (% of days)')}${num('safetyDays','Safety stock (days of demand)')}${num('reviewCycleDays','Buying cycle (days)','Added to suggested quantities')}${num('excessDays','Excess when cover is over (days)')}${num('risingFactor','Rising demand factor','Recent vs previous period',0.1)}${num('minHistoryDays','Minimum history (days)','Newer items are marked as new')}</div>
    <div class="card-h"><h2>Handwritten orders</h2></div><div class="form-grid">
-   ${num('confHigh','High confidence from','Matched without review',0.01)}${num('confLow','Low confidence below','Must be checked',0.01)}</div>
+   ${num('confHigh','High confidence from','Matched without review',0.01)}${num('confLow','Low confidence below','Must be checked',0.01)}
+   <label class="tick wide"><input type="checkbox" name="learnOn" ${c.learnOn!==false?'checked':''}>Learn from fixes made in review</label>
+   ${num('learnAuto','Fixes before writing links itself','Same writing, same product')}${num('learnSimilar','Similar writing counts from (%)','100 means exact match only')}</div>
    <button class="btn primary" type="submit">Save settings</button></form>
   <div class="card"><div class="card-h"><h2>${UI.icon('sparkles')} Claude API key</h2></div>
    <p class="small">With a key, uploaded photos are read by Claude (${esc(c.aiModel)}). The key is kept only in this browser's storage and sent only to Anthropic's API. Use a key with a spending limit, because anyone using this browser can use it.</p>
@@ -447,13 +449,36 @@ V.config=function(){
   <div class="card"><div class="card-h"><h2>Demo data</h2></div><p class="small">All data is made up and stored in this browser. Refreshing rebuilds 120 days of history up to today.</p><button class="btn danger-ghost" data-act="reset-data">Refresh demo data</button></div></div>`;
 };
 A['cfg-save']=f=>{ const d=UI.formData(f); const c=E.cfg(); const patch={};
-  ['reviewDays','fastPct','mediumPct','safetyDays','reviewCycleDays','excessDays','risingFactor','minHistoryDays','confHigh','confLow','reservationHours'].forEach(k=>{ const v=+d[k]; if(!isNaN(v)&&v!==c[k]) patch[k]=v; });
-  ['staffAutoConfirm','portalApproval'].forEach(k=>{ const v=!!d[k]; if(v!==c[k]) patch[k]=v; });
+  ['reviewDays','fastPct','mediumPct','safetyDays','reviewCycleDays','excessDays','risingFactor','minHistoryDays','confHigh','confLow','reservationHours','learnAuto','learnSimilar'].forEach(k=>{ const v=+d[k]; if(!isNaN(v)&&v!==c[k]) patch[k]=v; });
+  ['staffAutoConfirm','portalApproval','learnOn'].forEach(k=>{ const v=!!d[k]; if(v!==c[k]) patch[k]=v; });
   if(d.creditCheck!==c.creditCheck) patch.creditCheck=d.creditCheck;
   const m=Object.assign({},c,patch); if(m.mediumPct>=m.fastPct) throw new Error('Medium threshold must be below fast'); if(m.confLow>=m.confHigh) throw new Error('Low confidence must be below high');
+  if(!(Number.isInteger(m.learnAuto)&&m.learnAuto>=1&&m.learnAuto<=20)) throw new Error('Fixes before writing links itself must be a whole number from 1 to 20');
+  if(!(m.learnSimilar>=50&&m.learnSimilar<=100)) throw new Error('Similar writing must be between 50% and 100%');
   if(Object.keys(patch).length) E.setCfg(patch); UI.toast(Object.keys(patch).length?'Settings saved':'Nothing changed','ok'); UI.rerender(); };
 A['key-save']=()=>{ const v=document.getElementById('ai-key').value.trim(); if(!v) throw new Error('Paste a key first'); localStorage.setItem('loopshift-ai-key',v); E.log('Saved Claude API key','Stored in this browser'); UI.toast('Key saved in this browser','ok'); UI.rerender(); };
 A['key-clear']=()=>{ localStorage.removeItem('loopshift-ai-key'); E.log('Removed Claude API key',''); UI.toast('Key removed'); UI.rerender(); };
+/* ---------- handwriting learning ---------- */
+V.learning=function(){
+  const cfg=E.cfg(); const all=E.learnList(); const S=UI.state.lr; const q=S.q.toLowerCase();
+  const status=e=>!E.product(e.sku)||!E.product(e.sku).active?'paused':E.isAuto(e)?'auto':(e.count-2*e.rejects)>0?'learning':'rejected';
+  const list=all.filter(e=>(!S.f||status(e)===S.f) && (!q||(e.key+' '+e.examples.join(' ')+' '+e.sku+' '+((E.product(e.sku)||{}).name||'')).toLowerCase().includes(q)));
+  const nAuto=all.filter(e=>status(e)==='auto').length, used=all.reduce((t,e)=>t+e.uses,0);
+  const st_=e=>{ const k=status(e); const need=E.learnAutoAt()-(e.count-2*e.rejects);
+    return k==='auto'?`<span class="chip learn">${UI.icon('sparkles')}${e.kind==='replace'?'Swaps when out of stock':'Links itself'}</span>`:k==='learning'?`<span class="chip muted">Learning · ${need} more fix${need>1?'es':''}</span>`:k==='paused'?'<span class="chip warn">Product inactive</span>':'<span class="chip bad">Overruled</span>'; };
+  const canEdit=UI.can('orders')===true;
+  return `<div class="page"><div class="ph"><div><h1>Handwriting learning</h1><p class="sub">Writing that reviewers fixed, and the product it now points to</p></div></div>
+   ${cfg.learnOn===false?`<div class="note warn">${UI.icon('alert')}<span>Learning is switched off, so nothing here is used. ${UI.can('admin')?'<a href="#config">Turn it on in Configuration</a>.':''}</span></div>`:''}
+   <div class="kpis">${UI.kpi('Learned writings', all.length)}${UI.kpi('Link themselves', nAuto, 'after '+E.learnAutoAt()+' matching fix'+(E.learnAutoAt()>1?'es':''))}${UI.kpi('Lines linked automatically', used)}</div>
+   <div class="card"><p class="small">When someone changes a line in review, the written text is remembered against the product they chose. Writing that is the same, or at least ${cfg.learnSimilar}% similar, is then linked to that product before review once it has been fixed the same way ${E.learnAutoAt()} time${E.learnAutoAt()>1?'s':''}. If a reviewer later changes a learned link, it counts against it. Mark a change as a replacement and the engine learns the usual substitute instead: after the same number of swaps, it sends that product whenever the written one is short of stock.</p></div>
+   <div class="toolbar"><input type="search" placeholder="Search writing or product" value="${esc(S.q)}" data-on="lr-q" id="lr-q"><select data-on="lr-f" aria-label="Status"><option value="">All</option><option value="auto" ${S.f==='auto'?'selected':''}>Links itself</option><option value="learning" ${S.f==='learning'?'selected':''}>Still learning</option><option value="rejected" ${S.f==='rejected'?'selected':''}>Overruled</option><option value="paused" ${S.f==='paused'?'selected':''}>Product inactive</option></select></div>
+   <div class="card"><div class="tw"><table class="t"><thead><tr><th>Written as</th><th>Links to</th><th>Type</th><th class="r">Fixes</th><th>Status</th><th>Last fixed</th>${canEdit?'<th></th>':''}</tr></thead><tbody>${list.map(e=>{ const p=E.product(e.sku)||{name:e.sku}; const f=e.from&&E.product(e.from);
+     return `<tr><td><span class="hand">${esc(e.examples[0]||e.key)}</span>${e.examples.length>1?`<div class="muted small">also ${e.examples.slice(1,3).map(esc).join(', ')}</div>`:''}</td><td><a href="#product-${e.sku}">${esc(p.name)}</a><div class="muted small mono">${e.sku}</div></td><td>${e.kind==='replace'?`Sent instead of ${f?`<a href="#product-${e.from}">${esc(f.name)}</a>`:'the written item'}`:'Misread'}</td><td class="r num">${e.count}${e.rejects?`<div class="muted small">${e.rejects} against</div>`:''}</td><td>${st_(e)}</td><td>${UI.dt(e.last)}</td>${canEdit?`<td class="r nowrap">${status(e)==='learning'?`<button class="btn sm" data-act="learn-ok" data-id="${e.id}">Link now</button> `:''}<button class="btn sm danger-ghost" data-act="learn-del" data-id="${e.id}">Forget</button></td>`:''}</tr>`; }).join('')||`<tr><td colspan="7" class="muted">${all.length?'Nothing matches.':'Nothing learned yet. Change a line while reviewing a handwritten order and it shows here.'}</td></tr>`}</tbody></table></div></div></div>`;
+};
+ON['lr-q']=el=>{ UI.state.lr.q=el.value; UI.rerender(); };
+ON['lr-f']=el=>{ UI.state.lr.f=el.value; UI.rerender(); };
+A['learn-del']=el=>{ E.learnRemove(el.dataset.id); UI.toast('Forgotten. That writing goes back to normal matching'); UI.rerender(true); };
+A['learn-ok']=el=>{ E.learnPromote(el.dataset.id); UI.toast('This writing now links itself','ok'); UI.rerender(true); };
 V.audit=function(){
   const q=UI.state.au.q.toLowerCase(); const list=E.audit().filter(a=>!q||(a.action+' '+a.detail+' '+a.who).toLowerCase().includes(q));
   return `<div class="page"><div class="ph"><div><h1>Audit log</h1><p class="sub">Every change made in this browser, newest first</p></div></div><div class="toolbar"><input type="search" placeholder="Search" value="${esc(UI.state.au.q)}" data-on="au-q" id="au-q"></div>

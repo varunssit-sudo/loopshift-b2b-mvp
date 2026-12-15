@@ -19,6 +19,7 @@ const DEFAULT_CFG = {
   creditCheck:'warn',                               // warn | block
   reservationHours:48,
   confHigh:0.85, confLow:0.6,                       // AI confidence bands
+  learnOn:true, learnAuto:2, learnSimilar:80,       // handwriting learning: fixes before it links itself, % similarity
   aiModel:'claude-opus-5-5'
 };
 const DEFAULT_USERS = [
@@ -54,11 +55,11 @@ E.load = function(){
   const today = LS.dayKey(new Date());
   try{ st = JSON.parse(localStorage.getItem(KEY)||'null'); }catch(e){ st = null; }
   if(!st || st.v!==1) st = blankState(today);
-  if(st.anchor!==today && !changed()){ const s=st.session, c=st.cfg; st = blankState(today); st.session=s; st.cfg=c; }
+  if(st.anchor!==today && !changed()){ const s=st.session, c=st.cfg, l=st.learn; st = blankState(today); st.session=s; st.cfg=c; st.learn=l; }
   build();
   save();
 };
-E.reset = function(){ const s=st.session, c=st.cfg; st = blankState(LS.dayKey(new Date())); st.session=s; st.cfg=c; build(); log('Reset demo data','All demo orders, stock and edits regenerated'); save(); };
+E.reset = function(){ const s=st.session, c=st.cfg, l=st.learn; st = blankState(LS.dayKey(new Date())); st.session=s; st.cfg=c; st.learn=l; build(); log('Reset demo data','All demo orders, stock and edits regenerated'); save(); };
 E.isStale = ()=> st.anchor!==LS.dayKey(new Date());
 E.anchor = ()=>st.anchor;
 
@@ -163,13 +164,76 @@ E.setSpecial = function(cid, sku, price){
   log(price==null?'Removed special price':'Set special price', (cmap[cid]||{}).name+' · '+sku+(price==null?'':' · ₹'+price), cid); save();
 };
 E.specials = cid=>W.special[cid]||{};
-E.learnAlias = function(sku, text){
-  const t = norm(text); if(!t || t.length<2) return;
-  st.aliases[sku]=st.aliases[sku]||[];
-  if(!st.aliases[sku].includes(t)){ st.aliases[sku].push(t); log('Learned handwriting alias', '"'+text+'" → '+sku, sku); save(); }
+/* ---------------- handwriting learning loop ----------------
+   Every time someone fixes a line on a handwritten order, the written text is remembered against the product
+   they chose (a misread) or the product they sent instead (a replacement). Once the same or similar-looking
+   text has been fixed the same way enough times (Configuration → learnAuto), the engine links it itself
+   before review and shows the line as "Learned". Admins see and remove learned text in Handwriting learning. */
+function learnKey(raw){
+  let s = norm(raw).replace(/(\d+(?:\.\d+)?)\s*(kg|kilo|किलो|केजी|gm|gram|g|ग्राम|ltr|liter|litre|लीटर|ली|l|ml)(?![a-z])/g, (m,n,u)=>' '+n+(/^(kg|kilo|किलो|केजी)$/.test(u)?'kg':/^(g|gm|gram|ग्राम)$/.test(u)?'g':/^(ml)$/.test(u)?'ml':'l')+' ');
+  return s.split(' ').filter(w=>w && !/^\d+(\.\d+)?$/.test(w) && !/^(x|nos|no|qty)$/.test(w)).join(' ').trim();   // the ordered quantity is not part of the key
+}
+E.learnKey = learnKey;
+function grams(s){ s=' '+s+' '; const m=new Map(); for(let i=0;i<s.length-1;i++){ const g=s.slice(i,i+2); m.set(g,(m.get(g)||0)+1); } return m; }
+function similar(a,b){
+  if(a===b) return 1; if(!a||!b) return 0;
+  const sa=(a.match(/\d+(?:\.\d+)?(kg|g|ml|l)\b/g)||[]).join(), sb=(b.match(/\d+(?:\.\d+)?(kg|g|ml|l)\b/g)||[]).join();
+  if(sa!==sb) return 0;                                   // "25kg" never counts as similar to "5kg"
+  const A=grams(a), B=grams(b); let x=0,na=0,nb=0; A.forEach(v=>na+=v); B.forEach(v=>nb+=v); A.forEach((v,k)=>{ if(B.has(k)) x+=Math.min(v,B.get(k)); });
+  return 2*x/(na+nb);
+}
+E.similar = similar;
+function learnStore(){ if(!st.learn){ st.learn=[]; Object.entries(st.aliases||{}).forEach(([sku,arr])=>arr.forEach(t=>st.learn.push(newEntry(learnKey(t),sku,'correct',t)))); st.aliases={}; } return st.learn; }
+function newEntry(key, sku, kind, raw){ return {id:'L'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), key, sku, kind, from:null, count:0, rejects:0, uses:0, custs:[], examples:raw?[raw]:[], first:nowFn(), last:nowFn(), autoSince:null}; }
+const strength = e=>e.count - 2*e.rejects;
+E.learnAutoAt = ()=>Math.max(1, +E.cfg().learnAuto||2);
+E.isAuto = e=>E.cfg().learnOn!==false && strength(e)>=E.learnAutoAt() && !!pmap[e.sku] && pmap[e.sku].active;
+/* best learned product for a written line, or null */
+E.learnLookup = function(raw, cust){
+  const cfg=E.cfg(); if(cfg.learnOn===false) return null;
+  const k=learnKey(raw); if(!k) return null; const minSim=(+cfg.learnSimilar||80)/100;
+  const bySku={};
+  for(const e of learnStore()){
+    if(e.kind==='replace' || strength(e)<=0 || !pmap[e.sku] || !pmap[e.sku].active) continue;
+    const s=similar(k,e.key); if(s<minSim) continue;
+    const w = strength(e)*s + (cust&&e.custs.includes(cust)?0.5:0);
+    const cur=bySku[e.sku]; if(!cur || w>cur.w) bySku[e.sku]={e, sim:s, w};
+  }
+  const ranked=Object.values(bySku).sort((a,b)=>b.w-a.w); if(!ranked.length) return null;
+  const top=ranked[0], second=ranked[1];
+  const contested = !!second && second.w >= top.w*0.75;   // the same writing has been fixed to different products
+  const auto = E.isAuto(top.e) && !contested;
+  return {id:top.e.id, sku:top.e.sku, kind:top.e.kind, from:top.e.from, count:top.e.count, sim:Math.round(top.sim*100)/100, auto, contested, need:Math.max(0,E.learnAutoAt()-strength(top.e)),
+          conf: auto ? Math.round(Math.min(0.98, 0.86+0.12*top.sim)*100)/100 : null};
 };
-E.learned = sku=>st.aliases[sku]||[];
-E.allLearned = ()=>st.aliases;
+/* record a fix made in review: kind is 'correct' (misread), 'replace' (sent a different product) or 'confirm' (ticked an unsure line as right) */
+E.learnFrom = function(raw, sku, opt){
+  opt=opt||{}; const k=learnKey(raw); if(!k || k.length<2 || !pmap[sku]) return null;
+  const L=learnStore(); const minSim=(+E.cfg().learnSimilar||80)/100;
+  if(opt.kind!=='replace' && opt.from && opt.from!==sku){  // the old link was wrong for this writing (a replacement says nothing about the reading)
+    L.filter(e=>e.sku===opt.from && similar(k,e.key)>=minSim).forEach(e=>{ e.rejects++; e.last=nowFn(); });
+  }
+  const kind = opt.kind==='replace'?'replace':'correct';
+  let e = L.find(x=>x.sku===sku && x.kind===kind && (kind!=='replace'||x.from===opt.from) && (x.key===k || similar(k,x.key)>=Math.max(minSim,0.9)));
+  if(!e){ e=newEntry(k, sku, kind, raw); if(kind==='replace') e.from=opt.from||null; L.push(e); }
+  const wasAuto=E.isAuto(e);
+  e.count++; e.last=nowFn();
+  if(raw && !e.examples.includes(raw)){ e.examples.unshift(raw); e.examples=e.examples.slice(0,5); }
+  if(opt.cust && !e.custs.includes(opt.cust)) e.custs.push(opt.cust);
+  log(opt.kind==='replace'?'Learned handwriting replacement':'Learned handwriting', '"'+raw+'" → '+sku+' ('+e.count+'×)', sku);
+  if(!wasAuto && E.isAuto(e)){ e.autoSince=nowFn(); log(kind==='replace'?'Replacement now applied itself':'Handwriting now links itself', kind==='replace'?(opt.from+' → '+sku+' when out of stock, after '+e.count+' replacements'):('"'+e.key+'" → '+sku+' after '+e.count+' fixes'), sku); }
+  save(); return e;
+};
+E.learnUsed = function(id){ const e=learnStore().find(x=>x.id===id); if(e){ e.uses++; e.last=nowFn(); save(); } };
+E.learnList = ()=>learnStore().slice().sort((a,b)=>b.last-a.last);
+E.learnRemove = function(id){ const L=learnStore(); const i=L.findIndex(x=>x.id===id); if(i<0) return; const e=L[i]; L.splice(i,1); log('Removed learned handwriting', '"'+e.key+'" → '+e.sku, e.sku); save(); };
+E.learnPromote = function(id){ const e=learnStore().find(x=>x.id===id); if(!e) return; e.rejects=0; e.count=Math.max(e.count, E.learnAutoAt()); e.autoSince=nowFn(); log('Approved learned handwriting', '"'+e.key+'" → '+e.sku+' now links itself', e.sku); save(); };
+E.learned = sku=>learnStore().filter(e=>e.sku===sku && e.kind!=='replace' && strength(e)>0);
+E.allLearned = ()=>{ const m={}; learnStore().forEach(e=>{ if(e.kind!=='replace' && E.isAuto(e)) (m[e.sku]=m[e.sku]||[]).push(e.key); }); return m; };
+/* usual replacements for a product, learned from 'replace' fixes */
+E.subsFor = function(sku){ const m={}; learnStore().filter(e=>e.kind==='replace' && e.from===sku && strength(e)>0 && pmap[e.sku] && pmap[e.sku].active).forEach(e=>{ const x=m[e.sku]=m[e.sku]||{sku:e.sku,count:0,ids:[]}; x.count+=e.count; x.ids.push(e.id); });
+  return Object.values(m).map(x=>Object.assign(x,{auto:E.cfg().learnOn!==false && x.count>=E.learnAutoAt()})).sort((a,b)=>b.count-a.count); };
+
 
 /* ---------------- pricing ---------------- */
 E.catDisc = ()=>Object.assign({}, LS.CAT_DISC, (st.cfg&&st.cfg.catDisc)||{});
@@ -207,16 +271,16 @@ function sizeOf(text){
   return {n,u};
 }
 function tokens(s){ return norm(s).split(' ').filter(w=>w && !/^\d+(\.\d+)?$/.test(w) && !/^(kg|g|gm|l|ltr|ml|pc|pcs|x|nos|no|pkt|packet|bag|bori|बोरी|बोरा|पैकेट|टीन|tin|can|किलो|ली)$/.test(w)); }
-function textOf(p){ return norm([p.name,p.base,p.hi,(p.aliases||[]).join(' '),(st.aliases[p.sku]||[]).join(' ')].join(' ')); }
+function textOf(p, auto){ return norm([p.name,p.base,p.hi,(p.aliases||[]).join(' '),((auto||{})[p.sku]||[]).join(' ')].join(' ')); }
 E.match = function(text, limit){
   const t = norm(text); if(!t) return [];
   const toks = tokens(text); const size = sizeOf(text);
-  const out = [];
+  const out = []; const lk = E.learnLookup(text); const autoKeys = E.allLearned();
   for(const p of W.products){
     if(!p.active) continue;
-    const learned = (st.aliases[p.sku]||[]);
-    if(learned.includes(t)){ out.push({sku:p.sku, score:1.5, learned:true}); continue; }
-    const hay = textOf(p);
+    const learned = autoKeys[p.sku]||[];
+    if(lk && lk.sku===p.sku){ out.push({sku:p.sku, score:lk.auto?1.5:1.05, learned:lk.auto, hint:!lk.auto, lk}); continue; }
+    const hay = textOf(p, autoKeys);
     let hit=0, partial=0;
     for(const w of toks){ if(hay.split(' ').includes(w)) hit++; else if(w.length>=3 && hay.includes(w)) partial++; }
     if(!hit && !partial) continue;
@@ -244,9 +308,9 @@ E.parseLine = function(raw){
   const cands = E.match(s, 6);
   const top = cands[0];
   let conf = 0;
-  if(top){ conf = top.learned?0.97:Math.max(0.3, Math.min(0.96, 0.45 + top.score*0.35 - (cands[1] && cands[1].score>top.score-0.15 ? 0.2 : 0))); }
+  if(top){ conf = top.learned?top.lk.conf:top.hint?Math.min(0.8, 0.6+0.2*top.lk.sim):Math.max(0.3, Math.min(0.96, 0.45 + top.score*0.35 - (cands[1] && cands[1].score>top.score-0.15 ? 0.2 : 0))); }
   if(qty==null){ qty=1; conf=Math.min(conf,0.55); }
-  return {raw:s, qty, cands, sku: top?top.sku:null, conf:Math.round(conf*100)/100};
+  return {raw:s, qty, cands, sku: top?top.sku:null, conf:Math.round(conf*100)/100, learn: top&&top.lk?top.lk:null};
 };
 
 /* ---------------- orders ---------------- */

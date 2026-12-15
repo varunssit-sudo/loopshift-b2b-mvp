@@ -26,6 +26,7 @@ Marketing and the TallyPrime integration are shown as later-phase items only.
 
 - The three sample notes work without any key: they use a prepared reading so the review flow can be tried straight away.
 - Typed order lines are matched in the browser against product names, Hindi names, aliases and learned local names.
+- **Learning loop:** every fix made in review is remembered against the written text. Once the same or similar-looking writing (80% similar by default, sizes must match) has been fixed to the same product twice (configurable), it links itself before review and shows as *Learned*. A reviewer who changes a learned link counts against it. Changes marked *Replacement* teach the usual substitute instead, which is sent automatically when the written product is short of stock. **Orders → Handwriting learning** lists everything learned, with *Link now* and *Forget*; the product page shows its learned writing too. Learning survives *Refresh demo data*.
 - To read your own photos, add a Claude API key under **Administration → Configuration**. The key is stored only in that browser and sent only to Anthropic's API. The photo and the catalogue are sent to `claude-opus-5-5` with structured JSON output; refusals fall back to another model automatically. Use a key with a spending limit.
 
 ## Defaults chosen for open decisions (blueprint section 13)
