@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoopShift Commerce</title>
+<meta name="description" content="LoopShift B2B Commerce and Inventory Intelligence, MVP demo with sample data.">
+<meta name="theme-color" content="#224084">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/loopshift-app-icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wght@500;600;700&family=Inter:wght@400;500;600;700&family=Jost:wght@300;400;500;600&family=JetBrains+Mono:wght@500;600&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Kalam:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<script>try{var t=localStorage.getItem('loopshift-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
+</head>
+<body>
+<header class="top">
+  <button class="icon-btn" id="menu-btn" data-act="toggle-nav" aria-label="Menu"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+  <a class="brand" href="#" aria-label="LoopShift Commerce home"><img class="logo-light" src="assets/loopshift-commerce-lockup.svg" alt="LoopShift Commerce"><img class="logo-dark" src="assets/loopshift-commerce-lockup-white.svg" alt="LoopShift Commerce"><span class="tag">MVP demo · sample data</span></a>
+  <div id="who"></div>
+  <button class="icon-btn" id="theme-btn" data-act="theme" aria-label="Switch light or dark theme"></button>
+</header>
+<div class="layout">
+  <nav id="nav" aria-label="Main"></nav>
+  <main id="main"><div class="page"><p class="muted">Loading…</p></div></main>
+</div>
+<noscript><p style="padding:24px">This demo needs JavaScript.</p></noscript>
+<script src="data.js"></script>
+<script src="engine.js"></script>
+<script src="ui-core.js"></script>
+<script src="ui-orders.js"></script>
+<script src="ui-ops.js"></script>
+<script>LS.UI.start();</script>
+</body>
+</html>

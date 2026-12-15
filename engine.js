@@ -1,0 +1,493 @@
+/* LoopShift B2B Commerce MVP: the one engine behind every ordering channel.
+   Orders from the staff desk, handwritten uploads and the customer portal all go
+   through E.createOrder, the same pricing, the same reservations and the same
+   fulfilment steps. Inventory is a transaction ledger; stock is never edited directly. */
+(function(){
+'use strict';
+const LS = window.LS;
+const E = LS.E = {};
+const KEY = 'loopshift-mvp-state-v1';
+const DAY = 864e5;
+
+/* ---------------- configuration defaults ---------------- */
+const DEFAULT_CFG = {
+  company:'LoopShift Wholesale (demo)', gstState:'Jharkhand',
+  reviewDays:30, fastPct:60, mediumPct:25,          // movement classes by % of days with sales
+  safetyDays:3, reviewCycleDays:7, excessDays:60, risingFactor:1.5, risingWindow:14,
+  minHistoryDays:21,
+  staffAutoConfirm:true, portalApproval:true, uploadNeedsReview:true,
+  creditCheck:'warn',                               // warn | block
+  reservationHours:48,
+  confHigh:0.85, confLow:0.6,                       // AI confidence bands
+  aiModel:'claude-opus-5-5'
+};
+const DEFAULT_USERS = [
+  {id:'U1',name:'Varun',role:'Owner'},
+  {id:'U2',name:'Anita Verma',role:'Sales desk'},
+  {id:'U3',name:'Ramesh Oraon',role:'Warehouse'},
+  {id:'U4',name:'Sunil Mahato',role:'Warehouse'},
+  {id:'U5',name:'Priya Jha',role:'Inventory manager'}
+];
+E.ROLES = {
+  'Owner':{desc:'Everything, including configuration and users',areas:['*']},
+  'Sales desk':{desc:'Orders, customers, prices and the review queue',areas:['dashboard','orders','products','customers','inventory-view','reports']},
+  'Inventory manager':{desc:'Stock, adjustments, receipts and inventory intelligence',areas:['dashboard','products','inventory','intel','reports']},
+  'Warehouse':{desc:'Picking, verification, packing and dispatch',areas:['warehouse','inventory-view']},
+  'Customer portal':{desc:'A customer browsing, ordering and uploading for their own account',areas:['portal']}
+};
+E.STATUSES = ['Draft','Pending approval','Confirmed','Picking','Picked','Packed','Dispatched','Delivered','Cancelled'];
+const LIVE = new Set(['Confirmed','Picking','Picked','Packed']);
+E.LIVE = LIVE;
+
+let st, W, pmap, cmap, omap, bal, bySku, demandIdx, intelCache, nowFn = ()=>Date.now();
+
+/* ---------------- persistence ---------------- */
+function blankState(anchor){
+  return {v:1, anchor, orders:{}, newOrderIds:[], txns:[], prodOv:{}, newProducts:[], custOv:{}, newCustomers:[],
+    special:{}, aliases:{}, cfg:{}, audit:[], seq:null, grn:null, adj:1000, users:null, session:{user:'U1',role:'Owner',cust:'C001'}};
+}
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(st)); }catch(e){ console.warn('save failed',e); } }
+E.save = save;
+function changed(){ return st.newOrderIds.length || Object.keys(st.orders).length || st.txns.length || Object.keys(st.prodOv).length || st.newProducts.length || Object.keys(st.custOv).length || Object.keys(st.special).length; }
+
+E.load = function(){
+  const today = LS.dayKey(new Date());
+  try{ st = JSON.parse(localStorage.getItem(KEY)||'null'); }catch(e){ st = null; }
+  if(!st || st.v!==1) st = blankState(today);
+  if(st.anchor!==today && !changed()){ const s=st.session, c=st.cfg; st = blankState(today); st.session=s; st.cfg=c; }
+  build();
+  save();
+};
+E.reset = function(){ const s=st.session, c=st.cfg; st = blankState(LS.dayKey(new Date())); st.session=s; st.cfg=c; build(); log('Reset demo data','All demo orders, stock and edits regenerated'); save(); };
+E.isStale = ()=> st.anchor!==LS.dayKey(new Date());
+E.anchor = ()=>st.anchor;
+
+function build(){
+  W = LS.generate(st.anchor);
+  W.products = W.products.concat(st.newProducts.map(p=>Object.assign({},p)));
+  W.products.forEach(p=>{ if(st.prodOv[p.sku]) Object.assign(p, st.prodOv[p.sku]); });
+  W.customers = W.customers.concat(st.newCustomers.map(c=>Object.assign({},c)));
+  W.customers.forEach(c=>{ if(st.custOv[c.id]) Object.assign(c, st.custOv[c.id]); });
+  for(const cid in st.special){ W.special[cid]=W.special[cid]||{}; for(const sku in st.special[cid]){ const v=st.special[cid][sku]; if(v==null) delete W.special[cid][sku]; else W.special[cid][sku]=v; } }
+  pmap = Object.fromEntries(W.products.map(p=>[p.sku,p]));
+  cmap = Object.fromEntries(W.customers.map(c=>[c.id,c]));
+  omap = {};
+  W.orders.forEach(o=>{ omap[o.id] = st.orders[o.id] ? st.orders[o.id] : o; });
+  st.newOrderIds.forEach(id=>{ omap[id]=st.orders[id]; });
+  W.orders = Object.values(omap).sort((a,b)=>a.ts-b.ts);
+  if(st.seq==null) st.seq = W.nextSeq;
+  if(st.grn==null) st.grn = W.nextGrn;
+  if(!st.users) st.users = DEFAULT_USERS.slice();
+  const lastId = W.txns.length;
+  st.txns.forEach((t,i)=>{ t.id = lastId+i+1; });
+  W.txns = W.txns.concat(st.txns);
+  indexLedger();
+}
+
+/* ---------------- ledger ---------------- */
+function indexLedger(){
+  bal = {}; bySku = {}; demandIdx = {};
+  W.products.forEach(p=>{ bal[p.sku]={P:0,R:0}; bySku[p.sku]=[]; });
+  W.txns.forEach(addToIndex);
+  intelCache = null;
+}
+function dayOf(ts){ return Math.floor((ts - W.t0)/DAY); }
+function addToIndex(t){
+  if(!bal[t.sku]){ bal[t.sku]={P:0,R:0}; bySku[t.sku]=[]; }
+  bal[t.sku].P += t.dP; bal[t.sku].R += t.dR; bySku[t.sku].push(t);
+  if(t.type==='ISSUE' && t.dP<0){ const d=dayOf(t.ts); (demandIdx[t.sku]=demandIdx[t.sku]||{}); demandIdx[t.sku][d]=(demandIdx[t.sku][d]||0)-t.dP; }
+}
+function post(sku,type,dP,dR,ref,note,ts){
+  const t = {id:W.txns.length+1, ts:ts||nowFn(), sku, type, dP, dR, ref:ref||'', note:note||'', by:user().name};
+  W.txns.push(t); st.txns.push(t); addToIndex(t); intelCache=null; return t;
+}
+E.bal = sku=>{ const b=bal[sku]||{P:0,R:0}; return {P:b.P, R:b.R, A:b.P-b.R}; };
+E.txns = sku=> sku ? (bySku[sku]||[]) : W.txns;
+
+/* ---------------- getters ---------------- */
+E.cfg = ()=>Object.assign({}, DEFAULT_CFG, st.cfg);
+E.setCfg = (patch)=>{ Object.assign(st.cfg, patch); intelCache=null; log('Changed configuration', Object.keys(patch).join(', ')); save(); };
+E.products = ()=>W.products;
+E.product = sku=>pmap[sku];
+E.customers = ()=>W.customers;
+E.customer = id=>cmap[id];
+E.orders = ()=>W.orders;
+E.order = id=>omap[id];
+E.cats = ()=>LS.CATS;
+E.cat = id=>LS.CATS.find(c=>c.id===id);
+E.t0 = ()=>W.t0;
+E.users = ()=>st.users;
+E.session = ()=>st.session;
+E.setSession = (patch)=>{ Object.assign(st.session, patch); save(); };
+function user(){ return st.users.find(u=>u.id===st.session.user)||st.users[0]; }
+E.user = user;
+E.audit = ()=>st.audit;
+function log(action, detail, ref){ st.audit.unshift({ts:nowFn(), who: st.session.role==='Customer portal' ? (cmap[st.session.cust]||{}).name+' (portal)' : user().name, action, detail:detail||'', ref:ref||''}); if(st.audit.length>500) st.audit.length=500; }
+E.log = (a,d,r)=>{ log(a,d,r); save(); };
+
+/* ---------------- masters ---------------- */
+E.saveProduct = function(p, isNew){
+  if(isNew){
+    if(pmap[p.sku]) throw new Error('That SKU already exists');
+    const np = Object.assign({aliases:[],active:true,isNew:true,lead:5,zone:'Rack A'}, p);
+    st.newProducts.push(np); W.products.push(Object.assign({},np)); pmap[np.sku]=W.products[W.products.length-1];
+    bal[np.sku]={P:0,R:0}; bySku[np.sku]=[];
+    log('Added product', np.sku+' '+np.name, np.sku);
+  } else {
+    const keep = ['name','hi','cat','aliases','packSize','packUnit','sellUnit','price','gst','active','lead','zone','base'];
+    const ov = st.prodOv[p.sku] = st.prodOv[p.sku]||{};
+    const before = pmap[p.sku];
+    keep.forEach(k=>{ if(p[k]!==undefined){ ov[k]=p[k]; before[k]=p[k]; } });
+    const np = st.newProducts.find(x=>x.sku===p.sku); if(np) Object.assign(np, ov);
+    log('Edited product', p.sku+' '+before.name, p.sku);
+  }
+  intelCache=null; save();
+};
+E.saveCustomer = function(c, isNew){
+  if(isNew){
+    const id = 'C'+String(W.customers.length).padStart(3,'0');
+    const nc = Object.assign({id, outstanding:0, active:true, portal:false, credit:50000, ship:'Same as billing'}, c, {id});
+    st.newCustomers.push(nc); W.customers.push(Object.assign({},nc)); cmap[id]=W.customers[W.customers.length-1];
+    log('Added customer', nc.name, id); save(); return id;
+  }
+  const keep=['name','cat','contact','phone','email','gstin','area','bill','ship','credit','portal','active'];
+  const ov = st.custOv[c.id] = st.custOv[c.id]||{};
+  keep.forEach(k=>{ if(c[k]!==undefined){ ov[k]=c[k]; cmap[c.id][k]=c[k]; } });
+  const nc = st.newCustomers.find(x=>x.id===c.id); if(nc) Object.assign(nc, ov);
+  log('Edited customer', cmap[c.id].name, c.id); save(); return c.id;
+};
+E.setSpecial = function(cid, sku, price){
+  st.special[cid]=st.special[cid]||{}; st.special[cid][sku]= price==null?null:+price;
+  W.special[cid]=W.special[cid]||{};
+  if(price==null) delete W.special[cid][sku]; else W.special[cid][sku]=+price;
+  log(price==null?'Removed special price':'Set special price', (cmap[cid]||{}).name+' · '+sku+(price==null?'':' · ₹'+price), cid); save();
+};
+E.specials = cid=>W.special[cid]||{};
+E.learnAlias = function(sku, text){
+  const t = norm(text); if(!t || t.length<2) return;
+  st.aliases[sku]=st.aliases[sku]||[];
+  if(!st.aliases[sku].includes(t)){ st.aliases[sku].push(t); log('Learned handwriting alias', '"'+text+'" → '+sku, sku); save(); }
+};
+E.learned = sku=>st.aliases[sku]||[];
+E.allLearned = ()=>st.aliases;
+
+/* ---------------- pricing ---------------- */
+E.catDisc = ()=>Object.assign({}, LS.CAT_DISC, (st.cfg&&st.cfg.catDisc)||{});
+E.setCatDisc = (cat, pct)=>{ st.cfg.catDisc=Object.assign({}, st.cfg.catDisc||{}, {[cat]:+pct}); log('Changed category rate', cat+' '+(pct>0?'+':'')+pct+'%'); save(); };
+E.priceFor = function(cid, sku){
+  const p = pmap[sku], c = cmap[cid];
+  if(!p) return {price:0, source:'none', list:0};
+  const sp = W.special[cid] && W.special[cid][sku];
+  if(sp!=null) return {price:sp, source:'Special price', list:p.price};
+  const d = c ? (E.catDisc()[c.cat]||0) : 0;
+  if(d) return {price:Math.round(p.price*(1+d/100)*100)/100, source:(d<0?'Category discount ':'Category rate +')+Math.abs(d)+'%', list:p.price};
+  return {price:p.price, source:'List price', list:p.price};
+};
+E.lineTotals = function(l){
+  const taxable = l.q*l.price; const tax = taxable*l.gst/100;
+  return {taxable, tax, total:taxable+tax};
+};
+E.orderTotals = function(o){
+  let taxable=0,tax=0,qty=0;
+  (o.lines||[]).forEach(l=>{ const q = shipQty(o,l); taxable+=q*l.price; tax+=q*l.price*l.gst/100; qty+=q; });
+  return {taxable, tax, cgst:tax/2, sgst:tax/2, total:taxable+tax, qty, lines:(o.lines||[]).length};
+};
+function shipQty(o,l){ return (l.ship!=null && ['Picked','Packed','Dispatched','Delivered'].includes(o.st)) ? l.ship : l.q; }
+E.shipQty = shipQty;
+
+/* ---------------- product matching (handwriting, search, typed orders) ---------------- */
+function norm(s){ return String(s||'').toLowerCase().normalize('NFC').replace(/[।,.;:()\-–—_/\\'"`!?*#×]+/g,' ').replace(/\s+/g,' ').trim(); }
+E.norm = norm;
+const UNIT_RX = /(\d+(?:\.\d+)?)\s*(kg|kilo|किलो|केजी|gm|gram|g|ग्राम|ltr|liter|litre|लीटर|ली|l|ml|pcs|pc)(?![a-z])/i;
+function sizeOf(text){
+  const m = String(text).toLowerCase().replace(/(\d)\s*(?=kg|ltr|l\b|ml|gm|g\b)/g,'$1').match(UNIT_RX);
+  if(!m) return null;
+  let n=+m[1], u=m[2];
+  if(/^(kg|kilo|किलो|केजी)$/.test(u)) u='kg'; else if(/^(g|gm|gram|ग्राम)$/.test(u)) u='g'; else if(/^(l|ltr|liter|litre|ली|लीटर)$/.test(u)) u='L'; else if(u==='ml') u='ml'; else u='pc';
+  return {n,u};
+}
+function tokens(s){ return norm(s).split(' ').filter(w=>w && !/^\d+(\.\d+)?$/.test(w) && !/^(kg|g|gm|l|ltr|ml|pc|pcs|x|nos|no|pkt|packet|bag|bori|बोरी|बोरा|पैकेट|टीन|tin|can|किलो|ली)$/.test(w)); }
+function textOf(p){ return norm([p.name,p.base,p.hi,(p.aliases||[]).join(' '),(st.aliases[p.sku]||[]).join(' ')].join(' ')); }
+E.match = function(text, limit){
+  const t = norm(text); if(!t) return [];
+  const toks = tokens(text); const size = sizeOf(text);
+  const out = [];
+  for(const p of W.products){
+    if(!p.active) continue;
+    const learned = (st.aliases[p.sku]||[]);
+    if(learned.includes(t)){ out.push({sku:p.sku, score:1.5, learned:true}); continue; }
+    const hay = textOf(p);
+    let hit=0, partial=0;
+    for(const w of toks){ if(hay.split(' ').includes(w)) hit++; else if(w.length>=3 && hay.includes(w)) partial++; }
+    if(!hit && !partial) continue;
+    let score = (hit + partial*0.5)/Math.max(1,toks.length);
+    // alias phrase bonus
+    for(const a of (p.aliases||[]).concat(learned)) if(a && t.includes(norm(a))) score += 0.35;
+    if(/(बोरी|बोरा|bori|bora|sack|bag)/.test(t)) score += p.sellUnit==='bag' ? 0.25 + Math.min(0.25,p.packSize/200) : -0.1;
+    if(/(टीन|tin|can)/.test(t)) score += (p.sellUnit==='tin'||p.sellUnit==='can') ? 0.25 : 0;
+    if(/(पैकेट|pkt|packet|pouch)/.test(t)) score += (p.sellUnit==='pack'||p.sellUnit==='pouch') ? 0.15 : 0;
+    if(size){
+      const same = (size.u===p.packUnit && Math.abs(size.n-p.packSize)<1e-6) || (size.u==='kg'&&p.packUnit==='g'&&size.n*1000===p.packSize) || (size.u==='L'&&p.packUnit==='ml'&&size.n*1000===p.packSize);
+      score += same ? 0.6 : -0.25;
+    }
+    out.push({sku:p.sku, score});
+  }
+  out.sort((a,b)=>b.score-a.score);
+  return out.slice(0, limit||8);
+};
+/* turns a typed or pasted line like "Basmati 25kg x 2" or "हल्दी 1 kg — 3 पैकेट" into qty + candidates */
+E.parseLine = function(raw){
+  const s = String(raw).trim(); if(!s) return null;
+  let qty = null;
+  const tail = s.match(/(?:x|×|-|—|–|:|=)\s*(\d+(?:\.\d+)?)\s*[^\d]*$/i) || s.match(/\s(\d+)\s*(?:pkt|packet|bag|bags|bori|बोरी|बोरा|पैकेट|tin|टीन|can|nos|pcs|roll|box)?\s*$/i);
+  if(tail) qty = +tail[1];
+  const cands = E.match(s, 6);
+  const top = cands[0];
+  let conf = 0;
+  if(top){ conf = top.learned?0.97:Math.max(0.3, Math.min(0.96, 0.45 + top.score*0.35 - (cands[1] && cands[1].score>top.score-0.15 ? 0.2 : 0))); }
+  if(qty==null){ qty=1; conf=Math.min(conf,0.55); }
+  return {raw:s, qty, cands, sku: top?top.sku:null, conf:Math.round(conf*100)/100};
+};
+
+/* ---------------- orders ---------------- */
+function nextId(){ return 'ORD-'+(st.seq++); }
+function persistOrder(o){ st.orders[o.id]=o; if(!omap[o.id]){ W.orders.push(o); st.newOrderIds.push(o.id); } omap[o.id]=o; }
+E.creditCheck = function(cid, value){
+  const c = cmap[cid]; if(!c || !c.credit) return {ok:true};
+  const after = (c.outstanding||0)+value;
+  return {ok: after<=c.credit, after, limit:c.credit, over: after-c.credit};
+};
+/* single entry point for every channel */
+E.createOrder = function(spec){
+  const cfg = E.cfg();
+  const c = cmap[spec.cust]; if(!c) throw new Error('Choose a customer');
+  const lines = [];
+  for(const l of spec.lines||[]){
+    const p = pmap[l.sku]; if(!p) throw new Error('Unknown product '+l.sku);
+    if(!p.active) throw new Error(p.name+' is inactive');
+    const q = Math.round(+l.q*1000)/1000; if(!(q>0)) throw new Error('Quantity must be more than zero for '+p.name);
+    const pr = E.priceFor(c.id, p.sku);
+    const price = (l.priceOverride!=null && l.priceOverride!=='') ? +l.priceOverride : pr.price;
+    const ex = lines.find(x=>x.sku===p.sku && x.price===price);
+    if(ex) ex.q += q; else lines.push({sku:p.sku, q, price, gst:p.gst, src: l.priceOverride!=null&&l.priceOverride!==''?'Manual price':pr.source, raw:l.raw, conf:l.conf});
+  }
+  if(!lines.length) throw new Error('Add at least one product');
+  const o = {id:nextId(), cust:c.id, ch:spec.ch||'staff', ts:nowFn(), lines, st:'Draft', note:spec.note||'', ref:spec.ref||'',
+             by: st.session.role==='Customer portal' ? c.name+' (portal)' : user().name, hist:[]};
+  if(spec.ai) o.ai = spec.ai;
+  if(spec.image) o.image = spec.image;
+  const val = E.orderTotals(o).total;
+  const cc = E.creditCheck(c.id, val);
+  if(!cc.ok) o.creditFlag = 'Over credit limit by ₹'+Math.round(cc.over).toLocaleString('en-IN');
+  hist(o,'Created via '+chName(o.ch));
+  persistOrder(o);
+  log('Created order', o.id+' for '+c.name+' via '+chName(o.ch), o.id);
+  let target = spec.status;
+  if(!target){
+    if(o.ch==='portal') target = cfg.portalApproval ? 'Pending approval' : 'Confirmed';
+    else if(o.ch==='handwritten') target = spec.reviewed ? (spec.fromPortal && cfg.portalApproval ? 'Pending approval' : 'Confirmed') : 'Draft';
+    else target = cfg.staffAutoConfirm ? 'Confirmed' : 'Draft';
+  }
+  if(target==='Confirmed'){
+    if(cc.ok===false && cfg.creditCheck==='block'){ o.st='Pending approval'; hist(o,'Held for approval: over credit limit'); }
+    else confirm(o);
+  } else { o.st = target; if(target==='Pending approval') hist(o,'Waiting for approval'); }
+  save();
+  return o;
+};
+function chName(ch){ return ch==='staff'?'staff desk':ch==='portal'?'customer portal':ch==='handwritten'?'handwritten upload':ch; }
+E.chName = chName;
+function hist(o,msg){ (o.hist=o.hist||[]).push({ts:nowFn(), who:st.session.role==='Customer portal'?'Customer':user().name, msg}); }
+function resOf(o,l){ return l.res!=null ? l.res : (LIVE.has(o.st) ? l.q : 0); }
+E.resOf = resOf;
+function confirm(o){
+  const shorts=[];
+  o.lines.forEach(l=>{
+    const a = E.bal(l.sku).A;
+    const r = Math.max(0, Math.min(l.q, a));
+    l.res = r; if(r>0) post(l.sku,'RESERVE',0,r,o.id,'Reserved for order');
+    if(r<l.q){ l.short = Math.round((l.q-r)*1000)/1000; shorts.push(pmap[l.sku].name+' short by '+l.short); } else delete l.short;
+  });
+  o.st='Confirmed'; o.confirmedAt=nowFn();
+  hist(o, 'Confirmed and stock reserved'+(shorts.length?' ('+shorts.length+' line'+(shorts.length>1?'s':'')+' short)':''));
+  return shorts;
+}
+function touch(o){ if(o.seed){ st.orders[o.id]=o; } else st.orders[o.id]=o; }
+function release(o, why){
+  o.lines.forEach(l=>{ const r=resOf(o,l); if(r>0) post(l.sku,'RELEASE',0,-r,o.id,why||'Reservation released'); l.res=0; });
+}
+E.updateDraft = function(id, lines, note){
+  const o=omap[id]; if(!['Draft','Pending approval'].includes(o.st)) throw new Error('Only draft or pending orders can be edited');
+  const c=cmap[o.cust];
+  o.lines = lines.map(l=>{ const p=pmap[l.sku]; const pr=E.priceFor(c.id,p.sku); return {sku:p.sku,q:+l.q,price:l.price!=null?+l.price:pr.price,gst:p.gst,src:l.src||pr.source,raw:l.raw,conf:l.conf}; }).filter(l=>l.q>0);
+  if(note!=null) o.note=note;
+  hist(o,'Edited ('+o.lines.length+' lines)'); touch(o); log('Edited order', o.id, o.id); save();
+};
+E.confirm = function(id){
+  const o=omap[id]; if(!['Draft','Pending approval'].includes(o.st)) throw new Error('Order is already '+o.st);
+  if(!o.lines.length) throw new Error('This order has no lines');
+  const cfg=E.cfg(); const cc=E.creditCheck(o.cust, E.orderTotals(o).total);
+  if(!cc.ok && cfg.creditCheck==='block' && st.session.role!=='Owner') throw new Error('Over credit limit. Only the owner can approve it.');
+  const shorts = confirm(o); touch(o);
+  log(o.ch==='portal'?'Approved portal order':'Confirmed order', o.id+' · '+cmap[o.cust].name, o.id); save(); return shorts;
+};
+E.cancel = function(id, reason){
+  const o=omap[id]; if(['Dispatched','Delivered','Cancelled'].includes(o.st)) throw new Error('Order is already '+o.st);
+  if(LIVE.has(o.st)) release(o,'Order cancelled');
+  o.st='Cancelled'; o.cancelReason=reason||''; hist(o,'Cancelled'+(reason?': '+reason:'')); touch(o);
+  log('Cancelled order', o.id+(reason?' · '+reason:''), o.id); save();
+};
+E.startPicking = function(id, by){
+  const o=omap[id]; if(o.st!=='Confirmed') throw new Error('Only confirmed orders can be picked');
+  o.st='Picking'; o.pick={ts:null, started:nowFn(), by:by||user().name, lines:o.lines.map(()=>({picked:null, ok:false}))};
+  hist(o,'Picking started by '+o.pick.by); touch(o); log('Started picking', o.id, o.id); save();
+};
+E.setPick = function(id, i, picked, ok){
+  const o=omap[id]; if(o.st!=='Picking') return;
+  if(!o.pick||!o.pick.lines) o.pick={ts:null,by:user().name,lines:o.lines.map(()=>({picked:null,ok:false}))};
+  const pl=o.pick.lines[i];
+  if(picked!==undefined) pl.picked = picked===''||picked==null?null:+picked;
+  if(ok!==undefined) pl.ok = !!ok;
+  touch(o); save();
+};
+/* verification: every line ticked and counted; mismatches need a decision */
+E.pickCheck = function(o){
+  const issues=[];
+  o.lines.forEach((l,i)=>{
+    const pl=(o.pick&&o.pick.lines[i])||{};
+    if(pl.picked==null) issues.push({i,kind:'incomplete',msg:'Not counted yet'});
+    else if(Math.abs(pl.picked-l.q)>1e-9) issues.push({i,kind:pl.picked<l.q?'short':'over',msg:pl.picked<l.q?'Short by '+fmtQ(l.q-pl.picked):'Over by '+fmtQ(pl.picked-l.q)});
+    else if(!pl.ok) issues.push({i,kind:'unchecked',msg:'Not ticked as verified'});
+    if(pl.picked!=null && pl.picked>resOf(o,l)+Math.max(0,E.bal(l.sku).A)+1e-9) issues.push({i,kind:'stock',msg:'Only '+fmtQ(resOf(o,l)+Math.max(0,E.bal(l.sku).A))+' in stock for this order'});
+  });
+  return issues;
+};
+function fmtQ(n){ return Math.round(n*1000)/1000; }
+E.completePicking = function(id, acceptShort){
+  const o=omap[id]; if(o.st!=='Picking') throw new Error('Order is not being picked');
+  const issues = E.pickCheck(o);
+  const blocking = issues.filter(x=>x.kind!=='short');
+  if(blocking.length) throw new Error(blocking.length+' line'+(blocking.length>1?'s':'')+' still need checking');
+  const shortL = issues.filter(x=>x.kind==='short');
+  if(shortL.length && !acceptShort) throw new Error('SHORT');
+  o.lines.forEach((l,i)=>{
+    const picked = o.pick.lines[i].picked; l.ship = picked;
+    const r = resOf(o,l);
+    if(r>picked){ post(l.sku,'RELEASE',0,-(r-picked),o.id,'Released after short pick'); l.res=picked; }
+    else if(picked>r){ // picked more than reserved (stock found): reserve the extra if available
+      const extra = Math.min(picked-r, Math.max(0,E.bal(l.sku).A)); if(extra>0){ post(l.sku,'RESERVE',0,extra,o.id,'Reserved at picking'); l.res=r+extra; }
+    }
+  });
+  o.st='Picked'; o.pick.ts=nowFn(); o.pick.verifiedBy=user().name;
+  hist(o,'Picking verified'+(shortL.length?' with '+shortL.length+' short line'+(shortL.length>1?'s':''):''));
+  touch(o); log('Verified picking', o.id+(shortL.length?' · '+shortL.length+' short':''), o.id); save();
+};
+E.pack = function(id, rec){
+  const o=omap[id]; if(o.st!=='Picked') throw new Error('Verify picking before packing');
+  o.pack = {ts:nowFn(), by:rec.by||user().name, pkgs:rec.pkgs||'', note:rec.note||''};
+  o.st='Packed'; hist(o,'Packed: '+(rec.pkgs||'')); touch(o); log('Packed order', o.id+' · '+(rec.pkgs||''), o.id); save();
+};
+E.dispatch = function(id, rec){
+  const o=omap[id]; if(o.st!=='Packed') throw new Error('Pack the order before dispatch');
+  o.lines.forEach(l=>{ const q = shipQty(o,l); const r=resOf(o,l); if(q>0||r>0) post(l.sku,'ISSUE',-q,-r,o.id,'Dispatched to customer'); l.res=0; });
+  o.disp = {ts:nowFn(), vehicle:rec.vehicle||'', driver:rec.driver||'', invoice:'INV-'+o.id.slice(4)};
+  o.st='Dispatched'; hist(o,'Dispatched'+(rec.vehicle?' in '+rec.vehicle:''));
+  const c=cmap[o.cust]; if(c && c.id!=='C000'){ c.outstanding=(c.outstanding||0)+E.orderTotals(o).total; (st.custOv[c.id]=st.custOv[c.id]||{}).outstanding=c.outstanding; }
+  touch(o); log('Dispatched order', o.id+' · '+(rec.vehicle||''), o.id); save();
+};
+E.deliver = function(id){
+  const o=omap[id]; if(o.st!=='Dispatched') throw new Error('Order is not dispatched');
+  o.st='Delivered'; o.deliveredAt=nowFn(); hist(o,'Delivered'); touch(o); log('Marked delivered', o.id, o.id); save();
+};
+E.reservationAgeH = o=> o.confirmedAt ? (nowFn()-o.confirmedAt)/36e5 : (nowFn()-o.ts)/36e5;
+
+/* ---------------- inventory actions ---------------- */
+E.adjust = function(sku, delta, reason){
+  delta=+delta; if(!delta) throw new Error('Enter a quantity to add or remove');
+  if(!reason) throw new Error('A reason is required for every adjustment');
+  const b=E.bal(sku); if(b.P+delta<0) throw new Error('That would make physical stock negative');
+  const ref='ADJ-'+(st.adj++);
+  post(sku,'ADJUST',delta,0,ref,reason); log('Stock adjustment', sku+' '+(delta>0?'+':'')+delta+' · '+reason, sku); save(); return ref;
+};
+E.receive = function(sku, qty, supplier, note){
+  qty=+qty; if(!(qty>0)) throw new Error('Enter the quantity received');
+  const ref='GRN-'+(st.grn++);
+  post(sku,'RECEIPT',qty,0,ref,(supplier||'Supplier')+(note?' · '+note:'')); log('Goods received', sku+' +'+qty+' · '+(supplier||''), sku); save(); return ref;
+};
+
+/* ---------------- inventory intelligence ---------------- */
+E.today0 = ()=>{ const d=new Date(nowFn()); d.setHours(0,0,0,0); return d.getTime(); };
+function dailySeries(sku, days){
+  const idx = demandIdx[sku]||{}; const end = dayOf(nowFn()); const arr=[];
+  for(let d=end-days+1; d<=end; d++) arr.push(idx[d]||0);
+  return arr;
+}
+E.series = dailySeries;
+function firstActivity(sku){ const t=(bySku[sku]||[]).find(x=>x.dP>0); return t?t.ts:null; }
+function ageing(sku){
+  const layers=[]; // FIFO
+  for(const t of (bySku[sku]||[])){
+    if(t.dP>0) layers.push({ts:t.ts, q:t.dP});
+    else if(t.dP<0){ let need=-t.dP; while(need>1e-9 && layers.length){ const L=layers[0]; const u=Math.min(L.q,need); L.q-=u; need-=u; if(L.q<=1e-9) layers.shift(); } }
+  }
+  const now=nowFn(); const b=[0,0,0,0]; let oldest=null;
+  for(const L of layers){ if(L.q<=1e-9) continue; const age=(now-L.ts)/DAY; b[age<=30?0:age<=60?1:age<=90?2:3]+=L.q; if(oldest==null) oldest=age; }
+  return {buckets:b, oldestDays: oldest==null?null:Math.floor(oldest)};
+}
+E.intel = function(sku){ return E.intelAll().map[sku]; };
+E.intelAll = function(){
+  if(intelCache) return intelCache;
+  const cfg=E.cfg(); const N=cfg.reviewDays; const rows=[]; const map={};
+  const now=nowFn();
+  for(const p of W.products){
+    const b=E.bal(p.sku);
+    const ser=dailySeries(p.sku, Math.max(N, cfg.risingWindow*2, 90));
+    const win=ser.slice(-N);
+    const sold=win.reduce((a,x)=>a+x,0); const saleDays=win.filter(x=>x>0).length;
+    const first=firstActivity(p.sku); const histDays = first==null?0:Math.floor((now-first)/DAY);
+    const insufficient = histDays < cfg.minHistoryDays;
+    const effDays = insufficient ? Math.max(1, Math.min(N, histDays||1)) : N;
+    const add = sold/effDays;
+    const pct = saleDays/effDays*100;
+    let cls = sold===0 ? 'Non-moving' : pct>=cfg.fastPct ? 'Fast' : pct>=cfg.mediumPct ? 'Medium' : 'Slow';
+    const ss = add*cfg.safetyDays;
+    const rop = add*p.lead + ss;
+    const daysLeft = add>0 ? b.A/add : null;
+    const recent = ser.slice(-cfg.risingWindow).reduce((a,x)=>a+x,0)/cfg.risingWindow;
+    const prev = ser.slice(-cfg.risingWindow*2,-cfg.risingWindow).reduce((a,x)=>a+x,0)/cfg.risingWindow;
+    const rising = !insufficient && prev>0 && recent > prev*cfg.risingFactor;
+    let lastSale=null; const iss=(bySku[p.sku]||[]).filter(t=>t.type==='ISSUE'); if(iss.length) lastSale=iss[iss.length-1].ts;
+    const ag = ageing(p.sku);
+    const suggest = add>0 ? Math.max(0, Math.ceil(rop + add*cfg.reviewCycleDays - b.A)) : 0;
+    const actions=[];
+    if(insufficient) actions.push({k:'Monitor new item',why:'Only '+histDays+' days of history',tone:'info'});
+    if(b.A<0 || (b.R>0 && b.A<=ss && b.R>=b.P*0.5)) actions.push({k:'Review commitments',why:'Reservations take most of the stock',tone:'warn'});
+    if(add>0 && b.A<=ss) actions.push({k:'Raise replenishment alert',why:'Below safety stock',tone:'bad'});
+    else if(add>0 && b.A<=rop) actions.push({k:'Replenish',why:'At or below reorder point',tone:'warn'});
+    if(rising) actions.push({k:'Reassess safety stock',why:'Demand up '+Math.round((recent/prev-1)*100)+'% in '+cfg.risingWindow+' days',tone:'info'});
+    if(cls==='Non-moving' && b.P>0 && !insufficient) actions.push({k:'Review promotion or liquidation',why:'No sales in '+N+' days',tone:'bad'});
+    else if(add>0 && daysLeft>cfg.excessDays) actions.push({k:'Reduce future buying',why:Math.round(daysLeft)+' days of cover',tone:'warn'});
+    const value = b.P*p.price*0.82; // stock value at estimated cost
+    const r = {sku:p.sku, cls, pct, sold, saleDays, add, ss, rop, daysLeft, rising, insufficient, histDays, lastSale, ageing:ag, suggest, actions, value, P:b.P, R:b.R, A:b.A, recent, prev};
+    rows.push(r); map[p.sku]=r;
+  }
+  intelCache={rows,map};
+  return intelCache;
+};
+
+/* ---------------- reporting helpers ---------------- */
+E.salesByDay = function(days){
+  const end=E.today0(); const out=[];
+  for(let i=days-1;i>=0;i--){ const d0=end-i*DAY; out.push({d0, v:0, n:0}); }
+  const from=out[0].d0;
+  for(const o of W.orders){
+    if(o.ts<from || ['Draft','Pending approval','Cancelled'].includes(o.st)) continue;
+    const k=Math.floor((o.ts-from)/DAY); if(k<0||k>=days) continue;
+    out[k].v+=E.orderTotals(o).taxable; out[k].n++;
+  }
+  return out;
+};
+E.setNow = f=>{ nowFn=f; intelCache=null; };
+E.money = (n, dp)=> '₹'+Number(n||0).toLocaleString('en-IN',{minimumFractionDigits:dp==null?0:dp, maximumFractionDigits:dp==null?0:dp});
+E.qtyFmt = q=> (Math.round(q*1000)/1000).toLocaleString('en-IN');
+})();

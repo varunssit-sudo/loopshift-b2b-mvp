@@ -1,0 +1,126 @@
+/* LoopShift Commerce — design tokens v1.1 (15 Dec 2026, built on the LoopShift logo navy #224084)
+   Light theme on :root, dark theme on [data-theme="dark"] or .dark.
+   Fonts: load once in <head>:
+   <link rel="preconnect" href="https://fonts.googleapis.com">
+   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+   <link href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wght@500;600;700&family=Inter:wght@400;500;600;700&family=Jost:wght@300;400;500;600&family=JetBrains+Mono:wght@500;600&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap" rel="stylesheet">
+*/
+:root {
+  /* ---- Brand scales ---- */
+  --navy-50:#EEF2FA; --navy-100:#DCE4F5; --navy-200:#BBCBEB; --navy-300:#8FA8DC;
+  --navy-400:#6283C9; --navy-500:#3E62B0; --navy-600:#2D4F9A; --navy-700:#224084; /* LoopShift navy */
+  --navy-800:#1C3570; --navy-900:#172B5A; --navy-950:#0E1B3B;
+  --mint-50:#E8FBF5; --mint-100:#C9F5E7; --mint-200:#98EBD3; --mint-300:#6EE7C8;
+  --mint-400:#1FD1A5; --mint-500:#10B98C; --mint-600:#0B9A76; --mint-700:#087A60;
+  --mint-800:#0A604D; --mint-900:#0B4F40;
+  --ink-0:#FFFFFF; --ink-25:#F6F7FB; --ink-50:#EEF1F6; --ink-100:#E3E7EF; --ink-200:#CBD2DE;
+  --ink-300:#9AA3B8; --ink-400:#8189A0; --ink-500:#5B6478; --ink-600:#3A4256; --ink-700:#263049;
+  --ink-800:#1A2236; --ink-850:#121829; --ink-900:#0A0E1A; --ink-950:#0B1020;
+
+  --gradient-shift: linear-gradient(135deg, #224084 0%, #2F7FD8 55%, #1FD1A5 100%);
+  --gradient-shift-soft: linear-gradient(135deg, rgba(34,64,132,.10) 0%, rgba(31,209,165,.10) 100%);
+
+  /* ---- Semantic: light ---- */
+  --color-bg:#F6F7FB;            /* app background */
+  --color-surface:#FFFFFF;       /* cards, tables, sheets */
+  --color-surface-2:#EEF1F6;     /* hover rows, subtle fills */
+  --color-border:#E3E7EF;
+  --color-border-strong:#CBD2DE;
+  --color-text:#0B1020;
+  --color-text-secondary:#3A4256;
+  --color-text-muted:#5B6478;
+  --color-primary:#224084;       /* buttons, links, focus */
+  --color-primary-hover:#1C3570;
+  --color-primary-soft:#EEF2FA;  /* selected rows, chips */
+  --color-on-primary:#FFFFFF;
+  --color-accent:#1FD1A5;        /* AI highlights, fills (use dark text on it) */
+  --color-accent-text:#087A60;   /* mint as text on light */
+  --color-on-accent:#0B1020;
+  --color-success:#15803D; --color-success-soft:#ECFDF3;
+  --color-warning:#B45309; --color-warning-soft:#FEF6E7;
+  --color-danger:#C9263D;  --color-danger-soft:#FEF0F2;
+  --color-info:#224084;    --color-info-soft:#EEF2FA;
+  --color-focus-ring:rgba(34,64,132,.45);
+
+  /* AI confidence (handwritten order matching) */
+  --conf-high:#15803D; --conf-medium:#B45309; --conf-low:#C9263D;
+  /* Inventory movement classes */
+  --move-fast:#10B98C; --move-medium:#3E62B0; --move-slow:#F59E0B; --move-none:#9AA3B8;
+  /* Charts (categorical, in order) */
+  --chart-1:#224084; --chart-2:#10B98C; --chart-3:#0EA5E9; --chart-4:#F59E0B;
+  --chart-5:#E5484D; --chart-6:#9B5CF6; --chart-7:#64748B;
+
+  /* ---- Typography ---- */
+  --font-display:"Jost","Anek Devanagari",system-ui,-apple-system,"Segoe UI",sans-serif; /* Jost echoes the LoopShift wordmark */
+  --font-sans:"Inter","Noto Sans Devanagari",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-hindi:"Noto Sans Devanagari","Anek Devanagari","Inter",sans-serif;
+  --font-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  --text-xs:0.75rem;   --leading-xs:1rem;      /* 12/16 captions, badges */
+  --text-sm:0.8125rem; --leading-sm:1.125rem;  /* 13/18 dense tables */
+  --text-md:0.875rem;  --leading-md:1.25rem;   /* 14/20 default UI */
+  --text-base:1rem;    --leading-base:1.5rem;  /* 16/24 body, inputs on mobile */
+  --text-lg:1.125rem;  --leading-lg:1.625rem;  /* 18/26 */
+  --text-xl:1.25rem;   --leading-xl:1.75rem;   /* 20/28 section titles (display) */
+  --text-2xl:1.5rem;   --leading-2xl:2rem;     /* 24/32 page titles */
+  --text-3xl:1.875rem; --leading-3xl:2.375rem; /* 30/38 KPI numbers */
+  --text-4xl:2.25rem;  --leading-4xl:2.75rem;  /* 36/44 */
+  --text-5xl:3rem;     --leading-5xl:3.5rem;   /* 48/56 hero */
+  --weight-regular:400; --weight-medium:500; --weight-semibold:600; --weight-bold:700;
+  --tracking-tight:-0.015em; --tracking-caps:0.08em;
+  --leading-hindi:1.6;   /* Devanagari needs room for matras */
+
+  /* ---- Shape & space ---- */
+  --radius-xs:4px; --radius-sm:6px; --radius-md:10px; --radius-lg:14px; --radius-xl:20px; --radius-full:9999px;
+  --space-0:0; --space-0-5:2px; --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px;
+  --space-5:20px; --space-6:24px; --space-8:32px; --space-10:40px; --space-12:48px; --space-16:64px;
+  --control-h-sm:32px; --control-h-md:40px; --control-h-lg:48px; /* lg = tablet picking */
+  --icon-stroke:1.75;
+
+  /* ---- Elevation & motion ---- */
+  --shadow-sm:0 1px 2px rgba(11,16,32,.06);
+  --shadow-md:0 4px 12px -2px rgba(11,16,32,.08), 0 1px 2px rgba(11,16,32,.04);
+  --shadow-lg:0 16px 40px -12px rgba(11,16,32,.18);
+  --shadow-ai:0 0 0 1px rgba(34,64,132,.22), 0 8px 24px -8px rgba(31,209,165,.45);
+  --ease-out:cubic-bezier(.2,.8,.2,1);
+  --duration-fast:120ms; --duration-base:200ms; --duration-slow:320ms;
+}
+
+[data-theme="dark"], .dark {
+  --color-bg:#0A0E1A;
+  --color-surface:#121829;
+  --color-surface-2:#1A2236;
+  --color-border:#263049;
+  --color-border-strong:#36415E;
+  --color-text:#E8ECF5;
+  --color-text-secondary:#B6BED0;
+  --color-text-muted:#8189A0;
+  --color-primary:#8FA8DC;
+  --color-primary-hover:#A5BAE6;
+  --color-primary-soft:rgba(143,168,220,.14);
+  --color-on-primary:#0A0E1A;
+  --color-accent:#1FD1A5;
+  --color-accent-text:#1FD1A5;
+  --color-on-accent:#0A0E1A;
+  --color-success:#4ADE80; --color-success-soft:rgba(74,222,128,.12);
+  --color-warning:#FBBF24; --color-warning-soft:rgba(251,191,36,.12);
+  --color-danger:#F87171;  --color-danger-soft:rgba(248,113,113,.12);
+  --color-info:#8FA8DC;    --color-info-soft:rgba(143,168,220,.14);
+  --color-focus-ring:rgba(143,168,220,.55);
+  --conf-high:#4ADE80; --conf-medium:#FBBF24; --conf-low:#F87171;
+  --move-fast:#1FD1A5; --move-medium:#8FA8DC; --move-slow:#FBBF24; --move-none:#5B6478;
+  --chart-1:#8FA8DC; --chart-2:#1FD1A5; --chart-3:#38BDF8; --chart-4:#FBBF24;
+  --chart-5:#F87171; --chart-6:#B794F6; --chart-7:#94A3B8;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.4);
+  --shadow-md:0 6px 16px -4px rgba(0,0,0,.5);
+  --shadow-lg:0 20px 48px -12px rgba(0,0,0,.6);
+  --shadow-ai:0 0 0 1px rgba(143,168,220,.35), 0 8px 28px -8px rgba(31,209,165,.35);
+}
+
+/* Base usage */
+html { font-family:var(--font-sans); font-size:16px; color:var(--color-text); background:var(--color-bg);
+  -webkit-font-smoothing:antialiased; font-feature-settings:"cv11","ss01"; }
+h1,h2,h3,h4 { font-family:var(--font-display); font-weight:var(--weight-medium); letter-spacing:-0.01em; }
+:lang(hi), .hi { font-family:var(--font-hindi); line-height:var(--leading-hindi); }
+.num, td.qty, .price { font-variant-numeric:tabular-nums; }
+.sku { font-family:var(--font-mono); font-size:0.92em; letter-spacing:0; }
+:focus-visible { outline:2px solid var(--color-primary); outline-offset:2px; }
