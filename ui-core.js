@@ -233,7 +233,7 @@ const ACT_PERMS = {
 };
 const ON_PERMS = { 'disc':['prices_edit'], 'cp-set':['prices_edit'], 'ed-q':ORD_EDIT, 'ed-qty':ORD_EDIT, 'ed-note':ORD_EDIT, 'ed-cust-q':ORD_EDIT, 'rv-ok':REVIEW, 'rv-sku':REVIEW, 'rv-why':REVIEW, 'rv-q':REVIEW, 'pk-ok':['warehouse_pick'], 'pk-q':['warehouse_pick'] };
 UI.ACT_PERMS = ACT_PERMS; UI.ON_PERMS = ON_PERMS;
-function allowed(map, name){ if(E.isPortal()) return true; const ks=map[name]; return !ks || E.can(...ks); }
+function allowed(map, name){ const ks=map[name]; if(!ks) return true; if(E.isPortal()) return true; return E.can(...ks); }  // unlisted acts (sign-in screens) need no loaded data
 UI.allowedAct = name=>allowed(ACT_PERMS, name);
 /* Hide what this person can't use. Runs after every page and every pop-up is drawn. */
 function gate(root){
