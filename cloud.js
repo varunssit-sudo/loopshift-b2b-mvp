@@ -1,41 +1,51 @@
-/* LoopShift Commerce: sign-in and the shared Excel database.
-   Turned on by config.js (LS_CONFIG.api = the sign-in service's address). Without it the app is the
-   plain demo, exactly as before. With it, people sign in; each business's data is loaded from and
-   saved to its Excel workbook in a private GitHub repository, through the sign-in service.
+/* LoopShift Commerce: sign-in and the shared database (Supabase).
+   Turned on by config.js (supabaseUrl + supabaseAnonKey). Without them the app is the plain demo,
+   exactly as before. With them, people sign in with their email; each business's data is loaded from
+   and saved to the database, and only members of that business can read or change it.
    The demo with sample data stays one click away and still lives only in the browser. */
 (function(){
 'use strict';
 const LS = window.LS, E = LS.E, UI = LS.UI, esc = UI.esc || (s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])));
 const C = LS.Cloud = {};
 const CFG = window.LS_CONFIG || {};
-const API = String(CFG.api||'').replace(/\/+$/,'');
 const ED = LS.ED.id;
-const TOKEN_KEY = 'loopshift-session', MODE_KEY = 'loopshift-mode-'+ED, BIZ_KEY = 'loopshift-biz-'+ED;
-C.enabled = !!API;
+const MODE_KEY = 'loopshift-mode-'+ED, BIZ_KEY = 'loopshift-biz-'+ED;
+const BASE = (document.currentScript && document.currentScript.src || '').replace(/cloud\.js(\?.*)?$/, '');
+C.enabled = !!(CFG.supabaseUrl && CFG.supabaseAnonKey);
 
-let token = null, me = null, businesses = [], biz = null, sha = null, team = [];
-let lastSig = null, dirty = false, saving = false, again = false, timer = null, status = 'saved', blocked = false;
+let sb = null, me = null, setup = null, businesses = [], biz = null, version = 0, team = [], last = new Map();
+let dirty = false, saving = false, again = false, timer = null, status = 'saved', blocked = false, recovering = false;
 
-/* ---------- service calls ---------- */
-async function call(method, path, payload){
-  let r;
-  try{
-    r = await fetch(API+path, {method, headers: Object.assign({'Content-Type':'application/json'}, token?{'Authorization':'Bearer '+token}:{}), body: payload?JSON.stringify(payload):undefined});
-  }catch(e){ const err=new Error('Can\'t reach the sign-in service. Check your internet connection.'); err.offline=true; throw err; }
-  let data = {}; try{ data = await r.json(); }catch(e){}
-  if(!r.ok){ const err = new Error(data.error || ('The service answered '+r.status)); err.status=r.status; err.code=data.code; throw err; }
-  return data;
+/* ---------- database calls ---------- */
+function friendly(err){
+  const m = String(err && err.message || err || '');
+  if(/Failed to fetch|NetworkError|Load failed|network/i.test(m)){ const e=new Error('Can\'t reach the database. Check your internet connection.'); e.offline=true; return e; }
+  const e = new Error(m.replace(/^conflict: /,'')); e.code = err && err.code;
+  if((err && err.code)==='40001' || /^conflict/.test(m)) e.conflict = true;
+  if(/JWT|jwt|not authenticated|PGRST30/.test(m) || (err && /^PGRST30/.test(err.code||''))) e.auth = true;
+  return e;
 }
-C.call = call;
+async function rpc(name, args){
+  let r; try{ r = await sb.rpc(name, args||{}); }catch(e){ throw friendly(e); }
+  if(r.error) throw friendly(r.error);
+  return r.data;
+}
+C.rpc = rpc;
+function redirectTo(){ return location.origin + location.pathname; }
 
 /* ---------- start ---------- */
-C.start = function(){
+C.start = async function(){
   if(!C.enabled){ UI.start(); return; }
   if(localStorage.getItem(MODE_KEY)==='demo'){ startDemo(); return; }
-  token = localStorage.getItem(TOKEN_KEY);
+  if(!window.supabase || !window.supabase.createClient){ gate(`<h1>Sign in</h1><p class="small bad-t">The sign-in code didn't load. Check your internet connection and reload the page.</p>${demoLink()}`); return; }
+  sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, {auth:{storageKey:'loopshift-auth', persistSession:true, autoRefreshToken:true, detectSessionInUrl:true, flowType:'pkce'}});
+  sb.auth.onAuthStateChange((ev)=>{ if(ev==='PASSWORD_RECOVERY'){ recovering = true; setTimeout(showNewPassword, 0); } });
   gate('<p class="muted">Loading…</p>');
-  (token ? call('GET','/me').then(afterSignIn) : Promise.reject({code:'signin'}))
-    .catch(e=>{ if(e && e.status && e.status!==401) UI.err(e); token=null; localStorage.removeItem(TOKEN_KEY); showSignIn(); });
+  try{
+    const {data} = await sb.auth.getSession();
+    if(recovering) return;
+    if(data && data.session) await afterSignIn(data.session); else showSignIn();
+  }catch(e){ showSignIn(friendly(e).message); }
 };
 function startDemo(){
   localStorage.setItem(MODE_KEY,'demo');
@@ -47,7 +57,7 @@ function startDemo(){
 UI.A['cloud-demo'] = ()=>{ closeGate(); startDemo(); };
 UI.A['cloud-to-signin'] = ()=>{ localStorage.removeItem(MODE_KEY); location.hash=''; location.reload(); };
 
-/* ---------- the sign-in screen ---------- */
+/* ---------- sign-in screens ---------- */
 function gate(html){
   let g=document.getElementById('gate');
   if(!g){ g=document.createElement('div'); g.id='gate'; document.body.appendChild(g); }
@@ -58,122 +68,186 @@ function gate(html){
 function logo(dark){ const img=document.querySelector('.top .brand img.'+(dark?'logo-dark':'logo-light')); return img?img.getAttribute('src'):''; }
 function closeGate(){ const g=document.getElementById('gate'); if(g) g.remove(); document.body.classList.remove('gated'); }
 const demoLink = ()=>`<p class="gate-alt"><button class="link" data-act="cloud-demo">Try the demo with sample data</button><br><span class="small muted">The demo keeps everything in this browser only.</span></p>`;
+const note = (msg, good)=>msg?`<p class="small ${good?'ok-t':'bad-t'}">${esc(msg)}</p>`:'';
+function busy(f,on){ f.querySelectorAll('button,input,select').forEach(x=>x.disabled=on); }
 
-async function showSignIn(msg){
-  let ready = true;
-  try{ ready = (await call('GET','/status')).ready; }catch(e){ gate(`<h1>Sign in</h1><p class="bad-t small">${esc(e.message)}</p>${demoLink()}`); return; }
-  if(!ready){ showSetup(); return; }
-  gate(`<h1>Sign in</h1>${msg?`<p class="small bad-t">${esc(msg)}</p>`:''}
+function showSignIn(msg, good){
+  gate(`<h1>Sign in</h1>${note(msg, good)}
     <form data-submit="cloud-signin" class="gate-form">
       <label class="f">Email<input name="email" type="email" autocomplete="username" required></label>
       <label class="f">Password<input name="password" type="password" autocomplete="current-password" required></label>
       <button class="btn primary wide" type="submit">Sign in</button>
     </form>
-    <p class="small muted">No account yet? Ask the business owner to add you.</p>${demoLink()}`);
+    <p class="small"><button class="link" data-act="cloud-forgot">Forgot your password?</button></p>
+    <p class="small muted">New here? <button class="link" data-act="cloud-signup-open">Create an account</button> with the email your business owner added.</p>${demoLink()}`);
 }
 UI.A['cloud-signin'] = async f=>{
   const d=UI.formData(f); busy(f,true);
-  try{ const r=await call('POST','/login',{email:d.email,password:d.password}); token=r.token; localStorage.setItem(TOKEN_KEY,token); await afterSignIn(r); }
-  catch(e){ busy(f,false); showSignIn(e.message); }
+  try{
+    const r = await sb.auth.signInWithPassword({email:String(d.email).trim(), password:d.password});
+    if(r.error){ const m = /not confirmed/i.test(r.error.message) ? 'Please confirm your email first: open the link we sent you, then sign in.' : /invalid/i.test(r.error.message) ? 'That email and password don\'t match.' : friendly(r.error).message; showSignIn(m); return; }
+    await afterSignIn(r.data.session);
+  }catch(e){ showSignIn(friendly(e).message); }
 };
-function showSetup(msg){
-  gate(`<h1>First-time setup</h1><p class="small">This creates the first business and your admin account. You need the setup code you chose for the sign-in service.</p>${msg?`<p class="small bad-t">${esc(msg)}</p>`:''}
-    <form data-submit="cloud-setup" class="gate-form">
-      <label class="f">Setup code<input name="code" type="password" autocomplete="off" required></label>
-      <label class="f">Business name<input name="business" required placeholder="${esc(LS.ED.id==='lab'?'For example: Sharma Scientific':'For example: Sharma Traders')}"></label>
+UI.A['cloud-signup-open'] = ()=>showSignUp();
+function showSignUp(msg){
+  gate(`<h1>Create an account</h1><p class="small">Use the email address your business owner added in LoopShift Commerce. We'll send you a link to confirm it.</p>${note(msg)}
+    <form data-submit="cloud-signup" class="gate-form">
       <label class="f">Your name<input name="name" autocomplete="name" required></label>
       <label class="f">Email<input name="email" type="email" autocomplete="username" required></label>
       <label class="f">Password<input name="password" type="password" autocomplete="new-password" minlength="8" required><span class="hint">At least 8 characters</span></label>
       <button class="btn primary wide" type="submit">Create account</button>
-    </form>${demoLink()}`);
+    </form>
+    <p class="gate-alt"><button class="link" data-act="cloud-back">Back to sign in</button></p>`);
+}
+UI.A['cloud-back'] = ()=>showSignIn();
+UI.A['cloud-signup'] = async f=>{
+  const d=UI.formData(f); busy(f,true);
+  try{
+    const r = await sb.auth.signUp({email:String(d.email).trim(), password:d.password, options:{data:{name:String(d.name).trim()}, emailRedirectTo:redirectTo()}});
+    if(r.error){ showSignUp(friendly(r.error).message); return; }
+    if(r.data && r.data.user && Array.isArray(r.data.user.identities) && !r.data.user.identities.length){ showSignIn('An account with this email already exists. Sign in, or use "Forgot your password?".'); return; }
+    if(r.data && r.data.session){ await afterSignIn(r.data.session); return; }
+    showSignIn('Check your email and open the link to confirm your account. Then sign in here.', true);
+  }catch(e){ showSignUp(friendly(e).message); }
+};
+UI.A['cloud-forgot'] = ()=>gate(`<h1>Reset your password</h1><p class="small">We'll email you a link. Open it on this device to choose a new password.</p>
+  <form data-submit="cloud-forgot-send" class="gate-form"><label class="f">Email<input name="email" type="email" autocomplete="username" required></label><button class="btn primary wide" type="submit">Send the link</button></form>
+  <p class="gate-alt"><button class="link" data-act="cloud-back">Back to sign in</button></p>`);
+UI.A['cloud-forgot-send'] = async f=>{
+  const d=UI.formData(f); busy(f,true);
+  try{ const r = await sb.auth.resetPasswordForEmail(String(d.email).trim(), {redirectTo:redirectTo()}); if(r.error) throw r.error; showSignIn('If there is an account for that email, a reset link is on its way.', true); }
+  catch(e){ busy(f,false); UI.err(friendly(e)); }
+};
+function showNewPassword(msg){
+  gate(`<h1>Choose a new password</h1>${note(msg)}<form data-submit="cloud-newpw" class="gate-form">
+    <label class="f">New password<input name="next" type="password" autocomplete="new-password" minlength="8" required><span class="hint">At least 8 characters</span></label>
+    <label class="f">New password again<input name="next2" type="password" autocomplete="new-password" minlength="8" required></label>
+    <button class="btn primary wide" type="submit">Save new password</button></form>`);
+}
+UI.A['cloud-newpw'] = async f=>{
+  const d=UI.formData(f); if(d.next!==d.next2){ showNewPassword('The two passwords are different.'); return; }
+  busy(f,true);
+  try{ const r = await sb.auth.updateUser({password:d.next}); if(r.error) throw r.error; recovering=false; UI.toast('Password changed','ok'); const s=await sb.auth.getSession(); await afterSignIn(s.data.session); }
+  catch(e){ showNewPassword(friendly(e).message); }
+};
+
+/* ---------- after sign-in: pick a business ---------- */
+async function afterSignIn(session){
+  if(!session){ showSignIn(); return; }
+  const u = session.user||{};
+  me = {id:u.id, email:String(u.email||'').toLowerCase(), name:(u.user_metadata&&u.user_metadata.name)||String(u.email||'').split('@')[0]};
+  setup = await rpc('setup_state');
+  if(!setup.has_admin){ setup.can_setup ? showSetup() : gate(`<h1>Not set up yet</h1><p class="small">This LoopShift Commerce hasn't been set up by its owner yet. You're signed in as ${esc(me.email)}.</p><p class="gate-alt"><button class="link" data-act="cloud-signout">Sign out</button></p>`); return; }
+  businesses = await rpc('my_businesses', {p_edition:ED});
+  if(!businesses.length){ showNoBusiness(); return; }
+  const remembered = localStorage.getItem(BIZ_KEY);
+  const pick = businesses.find(b=>b.id===remembered) || (businesses.length===1 && !setup.is_admin ? businesses[0] : null);
+  if(pick) await openBusiness(pick.id); else showPicker();
+}
+function showSetup(msg){
+  gate(`<h1>Set up LoopShift Commerce</h1><p class="small">Welcome. Name your first ${esc(LS.ED.name.toLowerCase())} business. You'll be its owner and the admin who can add more businesses.</p>${note(msg)}
+    <form data-submit="cloud-setup" class="gate-form">
+      <label class="f">Business name<input name="business" required maxlength="120" placeholder="${esc(ED==='lab'?'For example: Sharma Scientific':'For example: Sharma Traders')}"></label>
+      <label class="f">Your name<input name="name" autocomplete="name" required value="${esc(me.name)}"></label>
+      <button class="btn primary wide" type="submit">Create the business</button>
+    </form><p class="gate-alt"><button class="link" data-act="cloud-signout">Sign out</button></p>`);
 }
 UI.A['cloud-setup'] = async f=>{
   const d=UI.formData(f); busy(f,true);
-  try{ const r=await call('POST','/setup',Object.assign({edition:ED}, d)); token=r.token; localStorage.setItem(TOKEN_KEY,token); await afterSignIn(r); }
-  catch(e){ busy(f,false); showSetup(e.message); }
+  try{ const id = await rpc('create_business', {p_name:d.business, p_edition:ED, p_my_name:d.name}); localStorage.setItem(BIZ_KEY, id); const s=await sb.auth.getSession(); await afterSignIn(s.data.session); }
+  catch(e){ showSetup(e.message); }
 };
-function busy(f,on){ f.querySelectorAll('button,input').forEach(x=>x.disabled=on); }
-
-async function afterSignIn(r){
-  me = r.user; businesses = (r.businesses||[]).filter(b=>(b.edition||'grocery')===ED);
-  if(me.mustChange){ showPasswordChange(true); return; }
-  if(!businesses.length){ showNoBusiness(); return; }
-  const remembered = localStorage.getItem(BIZ_KEY);
-  const pick = businesses.find(b=>b.id===remembered) || (businesses.length===1 ? businesses[0] : null);
-  if(pick) await openBusiness(pick.id); else showPicker();
-}
-function showPicker(){
-  gate(`<h1>Open a business</h1><div class="gate-list">${businesses.map(b=>`<button class="btn wide" data-act="cloud-open" data-id="${esc(b.id)}">${esc(b.name)}</button>`).join('')}</div>
-    ${me.admin?`<form data-submit="cloud-new-biz" class="gate-form"><label class="f">Add a ${esc(LS.ED.name.toLowerCase())} business<input name="name" required placeholder="Business name"></label><button class="btn" type="submit">Add business</button></form>`:''}
+function showPicker(msg){
+  gate(`<h1>Open a business</h1>${note(msg)}<div class="gate-list">${businesses.map(b=>`<button class="btn wide" data-act="cloud-open" data-id="${esc(b.id)}">${esc(b.name)}</button>`).join('')||'<p class="small muted">No '+esc(LS.ED.name.toLowerCase())+' businesses yet.</p>'}</div>
+    ${setup&&setup.is_admin?`<form data-submit="cloud-new-biz" class="gate-form"><label class="f">Add a ${esc(LS.ED.name.toLowerCase())} business<input name="name" required maxlength="120" placeholder="Business name"></label><button class="btn" type="submit">Add business</button></form>`:''}
     <p class="gate-alt"><button class="link" data-act="cloud-signout">Sign out</button></p>`);
 }
 function showNoBusiness(){
-  if(me.admin){ businesses=[]; showPicker(); return; }
-  gate(`<h1>Nothing to open here</h1><p class="small">Your account belongs to a business that uses the other edition of LoopShift Commerce. Open the address the owner sent you.</p><p class="gate-alt"><button class="link" data-act="cloud-signout">Sign out</button></p>`);
+  if(setup.is_admin){ showPicker(); return; }
+  showJoin();
 }
-UI.A['cloud-open'] = el=>openBusiness(el.dataset.id).catch(UI.err);
+function showJoin(msg){
+  gate(`<h1>Join your business</h1><p class="small">You're signed in as <b>${esc(me.email)}</b>. Enter the join code your business owner gave you.</p>${note(msg)}
+    <form data-submit="cloud-join" class="gate-form"><label class="f">Join code<input name="code" autocomplete="off" required maxlength="20" placeholder="For example: 7F3A9C21"></label><button class="btn primary wide" type="submit">Join</button></form>
+    <p class="small muted">No code? Ask the owner to add ${esc(me.email)} on their Users page. If your business uses the other edition of LoopShift Commerce, open the address the owner sent you.</p>
+    <p class="gate-alt"><button class="link" data-act="cloud-signout">Sign out</button></p>`);
+}
+UI.A['cloud-join'] = async f=>{
+  const d=UI.formData(f); busy(f,true);
+  try{ await rpc('claim_invite', {p_code:d.code}); const s=await sb.auth.getSession(); await afterSignIn(s.data.session); if(!businesses.length) showJoin('You joined, but that business uses the other edition of LoopShift Commerce. Open the address the owner sent you.'); }
+  catch(e){ showJoin(e.message); }
+};
+UI.A['cloud-retry'] = async ()=>{ const s=await sb.auth.getSession(); afterSignIn(s.data.session).catch(e=>UI.err(e)); };
+UI.A['cloud-open'] = el=>openBusiness(el.dataset.id).catch(e=>showPicker(e.message));
 UI.A['cloud-new-biz'] = async f=>{
   const d=UI.formData(f); busy(f,true);
-  try{ const r=await call('POST','/businesses',{name:d.name, edition:ED}); businesses.push(r.biz); showPicker(); UI.toast('Business added','ok'); }
+  try{ await rpc('create_business', {p_name:d.name, p_edition:ED, p_my_name:me.name}); businesses = await rpc('my_businesses', {p_edition:ED}); showPicker(); UI.toast('Business added','ok'); }
   catch(e){ busy(f,false); UI.err(e); }
 };
-function showPasswordChange(forced){
-  const body = `<form data-submit="cloud-pw" class="gate-form" id="pwf">
-      <label class="f">Current password<input name="current" type="password" autocomplete="current-password" required></label>
-      <label class="f">New password<input name="next" type="password" autocomplete="new-password" minlength="8" required><span class="hint">At least 8 characters</span></label>
-      <label class="f">New password again<input name="next2" type="password" autocomplete="new-password" minlength="8" required></label>
-      ${forced?'<button class="btn primary wide" type="submit">Save new password</button>':''}
-    </form>`;
-  if(forced) gate(`<h1>Choose your own password</h1><p class="small">You signed in with a temporary password. Pick a new one to carry on.</p>${body}`);
-  else UI.modal('Change password', body, `<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="pwf">Save new password</button>`);
-}
-UI.A['cloud-pw-open'] = ()=>showPasswordChange(false);
+UI.A['cloud-pw-open'] = ()=>UI.modal('Change password', `<form data-submit="cloud-pw" class="form-grid" id="pwf">
+      <label class="f wide">New password<input name="next" type="password" autocomplete="new-password" minlength="8" required><span class="hint">At least 8 characters</span></label>
+      <label class="f wide">New password again<input name="next2" type="password" autocomplete="new-password" minlength="8" required></label></form>`,
+  `<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="pwf">Save new password</button>`);
 UI.A['cloud-pw'] = async f=>{
-  const d=UI.formData(f);
-  if(d.next!==d.next2){ UI.toast('The two new passwords are different','bad'); return; }
+  const d=UI.formData(f); if(d.next!==d.next2){ UI.toast('The two new passwords are different','bad'); return; }
   busy(f,true);
-  try{
-    await call('POST','/password',{current:d.current,next:d.next}); UI.toast('Password changed','ok');
-    if(me && me.mustChange){ me.mustChange=false; const r=await call('GET','/me'); await afterSignIn(r); } else UI.closeModal();
-  }catch(e){ busy(f,false); UI.err(e); }
+  try{ const r = await sb.auth.updateUser({password:d.next}); if(r.error) throw r.error; UI.closeModal(); UI.toast('Password changed','ok'); }
+  catch(e){ busy(f,false); UI.err(friendly(e)); }
 };
 UI.A['cloud-signout'] = async ()=>{
   if(dirty && !confirm('Some changes are not saved yet. Sign out anyway?')) return;
-  token=null; localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(BIZ_KEY); dirty=false; location.hash=''; location.reload();
+  dirty=false; localStorage.removeItem(BIZ_KEY);
+  try{ await sb.auth.signOut(); }catch(e){}
+  location.hash=''; location.reload();
 };
-UI.A['cloud-switch'] = ()=>{ if(dirty){ UI.toast('Wait until your changes are saved','bad'); return; } localStorage.removeItem(BIZ_KEY); closeGate(); showPicker(); };
+UI.A['cloud-switch'] = async ()=>{
+  if(dirty){ UI.toast('Wait until your changes are saved','bad'); return; }
+  localStorage.removeItem(BIZ_KEY); UI.closeModal();
+  try{ businesses = await rpc('my_businesses', {p_edition:ED}); }catch(e){}
+  showPicker();
+};
 
 /* ---------- open a business ---------- */
-async function readBook(b64){
-  const bytes = Uint8Array.from(atob(b64), c=>c.charCodeAt(0));
-  const wb = new window.ExcelJS.Workbook(); await wb.xlsx.load(bytes.buffer);
-  return LS.Book.fromWorkbook(wb);
-}
-async function writeBook(st){
-  const wb = LS.Book.toWorkbook(window.ExcelJS, st, {business:biz.name, bizId:biz.id, by:me.name, team});
-  const buf = new Uint8Array(await wb.xlsx.writeBuffer());
-  let s=''; for(let i=0;i<buf.length;i+=0x8000) s+=String.fromCharCode.apply(null, buf.subarray(i,i+0x8000));
-  return btoa(s);
+async function loadAll(id){
+  for(let attempt=0; attempt<3; attempt++){
+    let rows = [], v = null, name = '', changed = false;
+    for(let off=0;; off+=5000){
+      const p = await rpc('load_records', {p_biz:id, p_offset:off, p_limit:5000});
+      if(v===null){ v = p.version; name = p.name; } else if(p.version!==v){ changed = true; break; }
+      rows = rows.concat(p.rows);
+      if(p.rows.length<5000) break;
+    }
+    if(!changed) return {rows, version:v, name};
+  }
+  throw new Error('The data kept changing while it loaded. Please try again.');
 }
 async function openBusiness(id){
   gate('<p class="muted">Opening your data…</p>');
-  const d = await call('GET','/data?biz='+encodeURIComponent(id));
-  biz = d.biz; sha = d.sha; localStorage.setItem(BIZ_KEY, biz.id);
-  team = [{name:me.name, email:me.email, role:me.admin?'Owner':me.role}];
-  if(me.admin || me.role==='Owner'){ try{ team = (await call('GET','/users?biz='+encodeURIComponent(biz.id))).users; }catch(e){} }
-  const state = d.content ? await readBook(d.content) : E.liveBlank({company:biz.name});
-  const role = me.admin ? 'Owner' : me.role;
-  E.loadLive(state, {user:me.email, role, users:team.map(u=>({id:u.email, name:u.name, role:u.role}))});
-  if(!E.users().some(u=>u.id===me.email)) E.users().push({id:me.email, name:me.name, role});
-  lastSig = sig(); dirty = !d.content; blocked = false;
+  const found = businesses.find(b=>b.id===id);
+  const d = await loadAll(id);
+  biz = {id, name:d.name, role:(found&&found.role)||'Owner'}; version = d.version;
+  localStorage.setItem(BIZ_KEY, id);
+  try{ team = await rpc('list_members', {p_biz:id}); }catch(e){ team = [{email:me.email, name:me.name, role:biz.role, active:true}]; }
+  const mine = team.find(u=>u.email===me.email); if(mine && mine.name) me.name = mine.name;
+  const empty = !d.rows.length;
+  const state = empty ? E.liveBlank({company:biz.name}) : LS.Records.toState(d.rows);
+  startLive(state, empty);
+}
+function sessionFor(){ return {user:me.email, role:biz.role, users:team.filter(u=>u.active!==false).map(u=>({id:u.email, name:u.name||u.email, role:u.role}))}; }
+function startLive(state, isNew){
+  E.loadLive(state, sessionFor());
+  if(!E.users().some(u=>u.id===me.email)) E.users().push({id:me.email, name:me.name, role:biz.role});
+  last = isNew ? new Map() : LS.Records.snapshot(LS.Records.fromState(E.state()));
+  dirty = false; blocked = false;
   E.onSave = schedule;
   closeGate();
   UI.whoHtml = whoHtml;
-  if(!d.content){ location.hash = 'dashboard'; }
+  if(isNew) location.hash = 'dashboard';
   UI.state = UI.state||{};
   UI.start(true);
   setStatus('saved');
-  if(!d.content){ E.log('Started the business', biz.name); schedule(); }
+  if(isNew){ E.log('Started the business', biz.name); schedule(); }
 }
 C.biz = ()=>biz; C.me = ()=>me;
 
@@ -182,31 +256,39 @@ function whoHtml(){
   return `<span class="who-biz" title="${esc(biz?biz.name:'')}">${esc(biz?biz.name:'')}</span><span class="who-n">${esc(me?me.name:'')} · ${esc(role)}</span>
     <details class="who-menu"><summary class="btn sm" aria-label="Account">${UI.icon('users')}</summary><div class="who-pop">
       <button class="link" data-act="cloud-pw-open">Change password</button>
-      ${businesses.length>1||me&&me.admin?'<button class="link" data-act="cloud-switch">Switch business</button>':''}
+      ${businesses.length>1||(setup&&setup.is_admin)?'<button class="link" data-act="cloud-switch">Switch business</button>':''}
       <button class="link" data-act="cloud-signout">Sign out</button></div></details>`;
 }
 
-/* ---------- saving ---------- */
-function sig(){ return JSON.stringify(E.state(), (k,v)=>k==='session'?undefined:v); }
+/* ---------- saving: only what changed, never over someone else's newer save ---------- */
 function schedule(){
   if(blocked) return;
-  const s = sig(); if(s===lastSig && !dirty) return;
   dirty = true; setStatus('pending');
   clearTimeout(timer); timer = setTimeout(flush, 1500);
 }
+const KEYSEP = '\u0000';
 async function flush(){
   clearTimeout(timer);
   if(saving){ again = true; return; }
   if(!dirty || blocked) return;
   saving = true; setStatus('saving');
-  const s = sig();
   try{
-    const content = await writeBook(E.state());
-    const r = await call('PUT','/data?biz='+encodeURIComponent(biz.id), {sha, content, message:'Save '+biz.name});
-    sha = r.sha; lastSig = s; dirty = (sig()!==s); setStatus(dirty?'pending':'saved');
+    const ch = LS.Records.diff(last, LS.Records.fromState(E.state()));
+    const batches = []; for(let i=0;i<ch.upserts.length;i+=3000) batches.push(ch.upserts.slice(i,i+3000));
+    if(!batches.length && ch.deletes.length) batches.push([]);
+    dirty = false;
+    for(let i=0;i<batches.length;i++){
+      const dels = i===0 ? ch.deletes : [];
+      version = await rpc('save_changes', {p_biz:biz.id, p_base:version, p_rows:batches[i], p_deletes:dels});
+      batches[i].forEach(r=>last.set(r[0]+KEYSEP+r[1], JSON.stringify(r[2])));
+      dels.forEach(k=>last.delete(k[0]+KEYSEP+k[1]));
+    }
+    setStatus(dirty?'pending':'saved');
   }catch(e){
-    if(e.status===409){ blocked = true; setStatus('conflict'); conflict(); }
-    else if(e.status===401){ blocked = true; setStatus('error'); UI.modal('Please sign in again', `<p>${esc(e.message)} Your last changes are not saved.</p>`, `<button class="btn primary" data-act="cloud-signout">Sign in again</button>`); }
+    dirty = true;
+    if(e.conflict){ blocked = true; setStatus('conflict'); conflict(); }
+    else if(e.auth){ blocked = true; setStatus('error'); UI.modal('Please sign in again', `<p>Your sign-in has run out. Your last changes are not saved.</p>`, `<button class="btn primary" data-act="cloud-signout">Sign in again</button>`); }
+    else if(/not a member/i.test(e.message)){ blocked = true; setStatus('error'); UI.modal('You no longer have access', `<p>The owner of ${esc(biz.name)} has switched off your access, so your last changes were not saved.</p>`, `<button class="btn primary" data-act="cloud-signout">Sign out</button>`); }
     else { setStatus('error', e.message); clearTimeout(timer); timer = setTimeout(flush, e.offline?8000:5000); }
   }finally{
     saving = false;
@@ -214,11 +296,11 @@ async function flush(){
   }
 }
 C.flush = flush;
-C.isDirty = ()=>dirty;
+C.isDirty = ()=>dirty || saving;
 function conflict(){
   UI.modal('Someone else saved a moment ago', `<p>Another person saved changes to ${esc(biz.name)} after you opened it. Your last change could not be saved, so nothing of theirs was overwritten.</p><p>Reload to see the latest data, then make your change again.</p>`, `<button class="btn primary" data-act="cloud-reload">Reload the latest data</button>`);
 }
-UI.A['cloud-reload'] = ()=>{ UI.closeModal(); dirty=false; openBusiness(biz.id).catch(UI.err); };
+UI.A['cloud-reload'] = ()=>{ UI.closeModal(); dirty=false; openBusiness(biz.id).catch(e=>UI.err(e)); };
 function setStatus(s, detail){
   status = s;
   const map = {saved:['Saved','ok'], pending:['Unsaved changes',''], saving:['Saving…',''], error:['Not saved yet, trying again','bad'], conflict:['Not saved','bad']};
@@ -232,59 +314,93 @@ function setTag(text, tone, title){
 window.addEventListener('beforeunload', e=>{ if(C.enabled && dirty){ flush(); e.preventDefault(); e.returnValue=''; } });
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden' && dirty) flush(); });
 
-/* ---------- accounts screen (signed-in mode) ---------- */
+/* ---------- team screen (signed-in mode) ---------- */
 const V = UI.V, A = UI.A;
 const demoUsers = V.users;
 const ROLES = ['Owner','Sales desk','Inventory manager','Warehouse'];
+async function reloadTeam(){ team = await rpc('list_members', {p_biz:biz.id}); E.state().users = sessionFor().users; UI.rerender(); }
 V.users = function(){
   if(!E.isLive()) return demoUsers.apply(this, arguments);
-  const canManage = me.admin || me.role==='Owner';
-  if(canManage && !UI.state.acctLoaded){ UI.state.acctLoaded=true; call('GET','/users?biz='+encodeURIComponent(biz.id)).then(r=>{ team=r.users; UI.rerender(); }).catch(UI.err); }
-  return `<div class="page"><div class="ph"><div><h1>Users</h1><p class="sub">People who can sign in to ${esc(biz.name)}</p></div>${canManage?`<div class="ph-a"><button class="btn primary" data-act="acct-add">${UI.icon('plus')}Add user</button></div>`:''}</div>
-  <div class="card"><div class="tw"><table class="t"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th>${canManage?'<th></th>':''}</tr></thead><tbody>${team.map(u=>`<tr><td><b>${esc(u.name)}</b>${u.admin?' <span class="chip">Admin</span>':''}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>${u.active===false?'<span class="muted">Switched off</span>':u.mustChange?'<span class="muted">Temporary password</span>':'Active'}</td>${canManage?`<td class="r nowrap">${u.email===me.email||(u.admin&&!me.admin)?'':`<button class="btn sm" data-act="acct-edit" data-e="${esc(u.email)}">Change</button>`}</td>`:''}</tr>`).join('')||'<tr><td colspan="5" class="muted">Loading…</td></tr>'}</tbody></table></div>
-  <p class="small muted">Everyone in this business sees the same data. What each role can open is shown under Roles.</p></div>
-  ${me.admin?adminCard():''}</div>`;
+  const canManage = biz.role==='Owner';
+  return `<div class="page"><div class="ph"><div><h1>Users</h1><p class="sub">People who can open ${esc(biz.name)}</p></div>${canManage?`<div class="ph-a"><button class="btn primary" data-act="acct-add">${UI.icon('plus')}Add user</button></div>`:''}</div>
+  <div class="card"><div class="tw"><table class="t"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th>${canManage?'<th></th>':''}</tr></thead><tbody>${team.map(u=>`<tr><td><b>${esc(u.name||'')}</b>${u.admin?' <span class="chip">Admin</span>':''}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>${u.active===false?'<span class="muted">Switched off</span>':u.joined?'Can open':'<span class="muted">Waiting to join</span>'}</td>${canManage?`<td class="r nowrap">${u.email===me.email?'':`<button class="btn sm" data-act="acct-edit" data-e="${esc(u.email)}">Change</button>`}</td>`:''}</tr>`).join('')}</tbody></table></div>
+  <p class="small muted">Everyone here sees the same data. Someone you add creates their own account with the same email, then enters the join code you send them. What each role can open is shown under Roles.</p></div>
+  ${setup&&setup.is_admin?adminCard():''}</div>`;
 };
 function adminCard(){
-  return `<div class="card"><div class="card-h"><h2>Businesses (admin)</h2></div><p class="small">You can open every business. Each one has its own Excel file in the data repository.</p>
-    <ul class="small">${businesses.map(b=>`<li>${esc(b.name)} <span class="muted mono">businesses/${esc(b.id)}.xlsx</span></li>`).join('')}</ul>
-    <button class="btn" data-act="cloud-switch">Switch business</button></div>`;
+  return `<div class="card"><div class="card-h"><h2>Businesses (admin)</h2></div><p class="small">As the admin you can open every business and add new ones. Each business's data is kept apart from the others.</p>
+    <ul class="small">${businesses.map(b=>`<li>${esc(b.name)}</li>`).join('')}</ul>
+    <button class="btn" data-act="cloud-switch">Switch or add a business</button></div>`;
 }
-function tempPassword(){ const a='abcdefghjkmnpqrstuvwxyz23456789'; const r=crypto.getRandomValues(new Uint8Array(10)); return Array.from(r,x=>a[x%a.length]).join(''); }
 A['acct-add'] = ()=>UI.modal('Add user', `<form id="af" data-submit="acct-save" class="form-grid">
   <label class="f wide">Name<input name="name" required></label>
   <label class="f wide">Email<input name="email" type="email" required></label>
-  <label class="f wide">Role<select name="role">${ROLES.map(r=>`<option>${esc(r)}</option>`).join('')}</select></label>
-  <label class="f wide">Temporary password<input name="password" value="${tempPassword()}" minlength="8" required><span class="hint">Send it to them yourself. They choose their own password when they first sign in.</span></label></form>`,
+  <label class="f wide">Role<select name="role">${ROLES.map(r=>`<option>${esc(r)}</option>`).join('')}</select></label></form>
+  <p class="small muted">Next you'll get a join code to send them with this page's address. They create an account with this email, then enter the code.</p>`,
   `<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="af">Add user</button>`);
 A['acct-save'] = async f=>{
   const d=UI.formData(f); busy(f,true);
-  try{ await call('POST','/users',Object.assign({biz:biz.id}, d)); E.log('Added user', d.name+' · '+d.role); UI.closeModal(); UI.toast(d.name+' can now sign in','ok'); UI.state.acctLoaded=false; UI.rerender(); }
+  try{ const code = await rpc('set_member', {p_biz:biz.id, p_email:d.email, p_name:d.name, p_role:d.role, p_active:true}); E.log('Added user', d.name+' · '+d.role); await reloadTeam(); showCode(d.name, d.email, code); }
   catch(e){ busy(f,false); UI.err(e); }
 };
+function showCode(name, email, code){
+  if(!code){ UI.closeModal(); UI.toast('Saved','ok'); return; }
+  const addr = location.origin + location.pathname;
+  UI.modal('Join code for '+name, `<p class="small">Send ${esc(name)} these three things. The code works once, for 7 days, and only for an account with this email.</p>
+    <div class="code-box"><div><span class="muted small">Address</span><br><b class="mono">${esc(addr)}</b></div><div><span class="muted small">Email</span><br><b>${esc(email)}</b></div><div><span class="muted small">Join code</span><br><b class="mono code-big">${esc(code)}</b></div></div>
+    <p class="small muted">They open the address, choose "Create an account", then enter the code. This code is shown only now. You can make a new one later from the Users page.</p>`,
+    `<button class="btn primary" data-act="close-modal">Done</button>`);
+}
 A['acct-edit'] = el=>{
   const u=team.find(x=>x.email===el.dataset.e); if(!u) return;
-  UI.modal('Change '+u.name, `<form id="ef" data-submit="acct-update" class="form-grid"><input type="hidden" name="email" value="${esc(u.email)}">
+  UI.modal('Change '+(u.name||u.email), `<form id="ef" data-submit="acct-update" class="form-grid"><input type="hidden" name="email" value="${esc(u.email)}">
     <label class="f wide">Role<select name="role">${ROLES.map(r=>`<option ${r===u.role?'selected':''}>${esc(r)}</option>`).join('')}</select></label>
-    <label class="tick wide"><input type="checkbox" name="active" ${u.active!==false?'checked':''}>Can sign in</label>
-    <label class="f wide">New temporary password<input name="password" minlength="8" placeholder="Leave empty to keep their password"></label></form>`,
-    `<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="ef">Save</button>`);
+    <label class="tick wide"><input type="checkbox" name="active" ${u.active!==false?'checked':''}>Can open this business</label>
+    ${u.joined?'':`<label class="tick wide"><input type="checkbox" name="newcode">Make a new join code (they haven't joined yet)</label>`}</form>`,
+    `<button class="btn danger-ghost" data-act="acct-remove" data-e="${esc(u.email)}">Remove</button><button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="ef">Save</button>`);
 };
 A['acct-update'] = async f=>{
   const d=UI.formData(f); busy(f,true);
-  const patch={email:d.email, role:d.role, active:!!d.active}; if(d.password) patch.password=d.password;
-  try{ await call('PATCH','/users',patch); E.log('Changed user', d.email+' · '+d.role+(d.active?'':' · switched off')); UI.closeModal(); UI.toast('Saved','ok'); UI.state.acctLoaded=false; UI.rerender(); }
+  try{ const code = await rpc('set_member', {p_biz:biz.id, p_email:d.email, p_name:'', p_role:d.role, p_active:!!d.active, p_new_code:!!d.newcode}); E.log('Changed user', d.email+' · '+d.role+(d.active?'':' · switched off')); await reloadTeam(); const u=team.find(x=>x.email===d.email)||{}; showCode(u.name||d.email, d.email, code); }
   catch(e){ busy(f,false); UI.err(e); }
 };
+A['acct-remove'] = async el=>{
+  if(!confirm('Remove '+el.dataset.e+' from '+biz.name+'? They will no longer be able to open it.')) return;
+  try{ await rpc('remove_member', {p_biz:biz.id, p_email:el.dataset.e}); E.log('Removed user', el.dataset.e); UI.closeModal(); UI.toast('Removed','ok'); await reloadTeam(); }
+  catch(e){ UI.err(e); }
+};
 
-/* ---------- configuration: data card ---------- */
-UI.liveDataCard = ()=>`<div class="card"><div class="card-h"><h2>Your data</h2></div><p class="small">Saved as an Excel file in your private GitHub data repository (<span class="mono">businesses/${esc(biz.id)}.xlsx</span>). Every save is kept in the file's history on GitHub. Photos of handwritten notes and Claude API keys are not stored there.</p>
+/* ---------- Excel: download a copy, or start a business from a LoopShift Excel file ---------- */
+let excelLoading = null;
+function needExcel(){
+  if(window.ExcelJS) return Promise.resolve(window.ExcelJS);
+  return excelLoading = excelLoading || new Promise((res, rej)=>{ const s=document.createElement('script'); s.src=BASE+'vendor/exceljs.min.js'; s.onload=()=>res(window.ExcelJS); s.onerror=()=>{ excelLoading=null; rej(new Error('Couldn\'t load the Excel tool. Check your internet connection.')); }; document.head.appendChild(s); });
+}
+C.needExcel = needExcel;
+UI.liveDataCard = ()=>`<div class="card"><div class="card-h"><h2>Your data</h2></div><p class="small">Saved in your LoopShift Commerce database. Only people on the Users page can open it. Photos of handwritten notes and Claude API keys are not stored there.</p>
   <div class="btn-row"><button class="btn" data-act="cloud-download">${UI.icon('download')}Download as Excel</button><button class="btn" data-act="imp-open">${UI.icon('upload')}Import from CSV</button></div></div>`;
 A['cloud-download'] = async ()=>{
-  const b64 = await writeBook(E.state());
-  const bytes = Uint8Array.from(atob(b64), c=>c.charCodeAt(0));
-  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
-  a.download=(biz.name||'data').replace(/[^\w\- ]+/g,'')+' '+LS.dayKey(new Date())+'.xlsx'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  try{
+    const X = await needExcel();
+    const wb = LS.Book.toWorkbook(X, E.state(), {business:biz.name, bizId:biz.id, by:me.name, team});
+    const buf = await wb.xlsx.writeBuffer();
+    const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+    a.download=(biz.name||'data').replace(/[^\w\- ]+/g,'')+' '+LS.dayKey(new Date())+'.xlsx'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  }catch(e){ UI.err(e); }
+};
+A['cloud-xlsx-open'] = ()=>UI.modal('Start from an Excel file', `<p class="small">Choose an Excel file that was downloaded from LoopShift Commerce (Configuration > Download as Excel). Everything in it is loaded into ${esc(biz.name)}.</p><input type="file" accept=".xlsx" data-on="cloud-xlsx-file"><div id="xlsx-out"></div>`, `<button class="btn" data-act="close-modal">Cancel</button>`);
+UI.on['cloud-xlsx-file'] = async el=>{
+  const f=el.files&&el.files[0]; if(!f) return;
+  const out=document.getElementById('xlsx-out'); out.innerHTML='<p class="small muted">Reading…</p>';
+  try{
+    if(E.products().length) throw new Error('This business already has products. An Excel file can only be loaded into an empty business.');
+    const X = await needExcel(); const wb = new X.Workbook(); await wb.xlsx.load(await f.arrayBuffer());
+    if(!wb.getWorksheet('Products')) throw new Error('This doesn\'t look like a LoopShift Commerce Excel file: it has no Products sheet.');
+    const st = LS.Book.fromWorkbook(wb); st.cfg = Object.assign({}, st.cfg, {company:biz.name});
+    E.loadLive(st, sessionFor());
+    UI.closeModal(); UI.toast('Loaded '+E.products().length+' products, '+E.customers().length+' customers and '+E.orders().length+' orders','ok');
+    E.log('Loaded an Excel file', f.name); schedule(); UI.rerender();
+  }catch(e){ out.innerHTML = `<p class="small bad-t">${esc(e.message)}</p>`; }
 };
 
 /* ---------- empty start: getting started and CSV imports ---------- */
@@ -299,6 +415,7 @@ V.dashboard = function(){
       <li><b>Customers.</b> <button class="link" data-act="imp-open" data-k="customers">Import a CSV</button> or <a href="#customer-new">add one by one</a>.</li>
       <li><b>Opening stock.</b> <button class="link" data-act="imp-open" data-k="stock">Import a CSV</button> of what you hold today.</li>
       <li><b>Your team.</b> <a href="#users">Add users</a> so they can sign in.</li>
+      <li><b>Moving from Excel?</b> <button class="link" data-act="cloud-xlsx-open">Load a LoopShift Excel file</button> instead.</li>
     </ol></div>`);
 };
 const IMPORTS = {

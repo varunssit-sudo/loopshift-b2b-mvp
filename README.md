@@ -1,8 +1,16 @@
 # LoopShift Commerce: B2B Commerce and Inventory Intelligence (MVP)
 
-A working demo of the MVP scope in the *LoopShift B2B Commerce, Order Processing & Inventory Intelligence* blueprint v1.0 (14 Dec 2026). It runs entirely in the browser with realistic sample data for an Indian grocery and food-service wholesaler: 246 products, 63 customers and 120 days of orders and stock movements.
+A working demo of the MVP scope in the *LoopShift B2B Commerce, Order Processing & Inventory Intelligence* blueprint v1.0 (14 Dec 2026). One codebase serves two editions:
 
-No server and no build step. Open `index.html` through any static host (GitHub Pages here). Everything you change is kept in your browser's local storage, and **Configuration → Refresh demo data** rebuilds the sample data up to today.
+- **Grocery and food service** at the site root (`index.html`): 246 products, 63 customers and 120 days of sample orders and stock movements.
+- **School lab supplies** at `/lab/` (`lab/index.html`): chemistry and physics lab supplies for schools.
+
+Each edition is a small profile (`editions/grocery.js`, `editions/lab.js`) plus its own sample data (`data/grocery.js`, `data/lab.js`). Every screen, rule and fix is shared, so a change made once applies to both.
+
+No build step. Open `index.html` through any static host (GitHub Pages here). It works two ways:
+
+- **Demo** (the default, and always one click away): sample data, kept in the browser's local storage. **Configuration → Refresh demo data** rebuilds it up to today.
+- **Signed in with a shared database** (once `config.js` has a Supabase project): people sign in with their email, each business starts empty, and its data is saved to the database where only its members can read it. See [Sign-in and the shared database](#sign-in-and-the-shared-database).
 
 ## What's in it
 
@@ -44,7 +52,36 @@ Marketing and the TallyPrime integration are shown as later-phase items only.
 
 ## Not in this MVP
 
-TallyPrime, WhatsApp, marketing automation, automatic purchase orders, advanced forecasting, barcode scanning, multi-warehouse, batch and expiry tracking, real sign-in and a shared server database (data lives in each browser).
+TallyPrime, WhatsApp, marketing automation, automatic purchase orders, advanced forecasting, barcode scanning, multi-warehouse, batch and expiry tracking.
+
+## Sign-in and the shared database
+
+Turned on by filling in `config.js` with a Supabase project's URL and its public *anon* key. With `config.js` empty the site is the plain demo.
+
+**How it works**
+
+- Sign-in is Supabase Auth (email and password). Anyone can create an account, but an account opens nothing on its own.
+- The first time, only the email named in `supabase/schema.sql` can set up: it names the first business and becomes the admin, who can add more businesses for either edition.
+- An owner adds people on **Users** with a role (Owner, Sales desk, Inventory manager, Warehouse) and gets a one-time **join code** for each (valid 7 days, for that email only, stored only as a fingerprint). The person creates an account with that email and enters the code. Switching someone off or removing them takes effect at once.
+- Each business starts empty. The dashboard offers CSV imports for products, customers and opening stock, or loading a LoopShift Excel file.
+- Everything a business holds is in the `records` table, one row per product, customer, order, stock movement, special price, learning entry, audit entry and setting. Saves send only the rows that changed. Each save carries the version it started from; if someone else saved in between, nothing is overwritten and the app asks that person to reload.
+- Row level security is on for every table. Browsers can only read businesses they belong to, and every change goes through database functions that check membership. Only owners can change the configuration and the team. Other role limits are applied in the app.
+- Views for reports in Supabase: `v_products`, `v_customers`, `v_orders`, `v_order_lines`, `v_stock_movements`, `v_special_prices`, `v_stock`.
+- **Configuration → Download as Excel** saves a copy of everything as a workbook with one sheet per table. Claude API keys stay in each browser and photos of handwritten notes are not stored.
+
+**Setting it up**
+
+1. Create a free Supabase project.
+2. Open `supabase/schema.sql`, replace `you@example.com` with the owner's email, and run the whole file in the Supabase SQL Editor. It can be run again safely.
+3. In Authentication, switch off **Confirm email** (Supabase's built-in mail only reaches the project's own team and 2 messages an hour; the join code is what proves someone belongs). Turn it back on once you add your own mail service under Authentication → SMTP.
+4. In Authentication → URL Configuration, set the Site URL to the site's address and add `<site address>**` to the Redirect URLs.
+5. Put the Project URL and the anon public key into `config.js`. Never put the service_role key in the site.
+
+**Limits worth knowing**
+
+- The free plan pauses a project after a week without use; it is restored from the Supabase dashboard with nothing lost.
+- Two people saving within the same second means the second one reloads and redoes their last change.
+- Password-reset emails reach only the project's team until your own mail service is set up under Authentication → SMTP.
 
 ## Files
 
@@ -52,6 +89,14 @@ TallyPrime, WhatsApp, marketing automation, automatic purchase orders, advanced 
 - `tokens.css` – LoopShift brand tokens (single source for colours, fonts, radii)
 - `manifest.webmanifest`, `assets/` – LoopShift logo lockups (navy and white), app icons and favicon from the brand guide
 - `app.css` – layout and components
-- `data.js` – sample data generator (seeded, so the same day gives the same data)
+- `lab/index.html` – the lab supplies edition (same code, its own profile and sample data)
+- `editions/` – what differs per edition: names, examples, units, defaults, the Claude reading prompt
+- `data/` – sample data generators per edition (seeded, so the same day gives the same data)
+- `config.js` – Supabase project URL and anon key (empty = demo only)
+- `cloud.js` – sign-in, businesses, team and join codes, saving to the database
+- `store-records.js` – turns the app's data into database rows and back, and works out what changed
+- `store-xlsx.js` – Excel download and loading a LoopShift Excel file
+- `supabase/schema.sql` – tables, access rules, functions and report views
+- `vendor/` – supabase-js and ExcelJS (MIT), loaded only when sign-in is on
 - `engine.js` – ordering engine, pricing, inventory ledger and intelligence
 - `ui-core.js`, `ui-orders.js`, `ui-ops.js` – screens
