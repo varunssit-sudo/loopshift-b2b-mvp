@@ -29,12 +29,54 @@ const DEFAULT_USERS = [
   {id:'U4',name:'Sunil Mahato',role:'Warehouse'},
   {id:'U5',name:'Priya Jha',role:'Inventory manager'}
 ];
-E.ROLES = {
-  'Owner':{desc:'Everything, including configuration and users',areas:['*']},
-  'Sales desk':{desc:'Orders, customers, prices and the review queue',areas:['dashboard','orders','products','customers','inventory-view','reports']},
-  'Inventory manager':{desc:'Stock, adjustments, receipts and inventory intelligence',areas:['dashboard','products','inventory','intel','reports']},
-  'Warehouse':{desc:'Picking, verification, packing and dispatch',areas:['warehouse','inventory-view']},
-  'Customer portal':{desc:'A customer browsing, ordering and uploading for their own account',areas:['portal']}
+/* ---------------- permissions ----------------
+   The owner is the super user: every permission, plus users and roles, which only owners manage.
+   Every other role is a set of the permissions below, which the owner can change, and the owner
+   can also give one person their own set. The same list is checked by the database
+   (supabase/schema.sql), so keep the two in step. */
+E.PERMS = [
+  ['dashboard','Dashboard','See the dashboard'],
+  ['orders_view','Orders','See orders'],
+  ['orders_create','Orders','Create orders and upload handwritten notes'],
+  ['orders_review','Orders','Review handwritten orders and teach the reader'],
+  ['orders_price','Orders','Change the price on an order line'],
+  ['orders_approve','Orders','Confirm and approve orders'],
+  ['orders_credit','Orders','Approve orders over a credit limit'],
+  ['orders_cancel','Orders','Cancel or reject orders and release stock'],
+  ['warehouse_pick','Warehouse','Pick and verify orders'],
+  ['warehouse_dispatch','Warehouse','Pack, dispatch and mark delivered'],
+  ['products_view','Products and prices','See products and price lists'],
+  ['products_edit','Products and prices','Add and edit products'],
+  ['prices_edit','Products and prices','Change list prices, minimum prices, category rates and customer prices'],
+  ['customers_view','Customers','See customers'],
+  ['customers_edit','Customers','Add and edit customers and credit limits'],
+  ['inventory_view','Inventory','See stock, movements and reservations'],
+  ['inventory_adjust','Inventory','Adjust stock and record goods received'],
+  ['intel','Inventory','Inventory intelligence'],
+  ['reports','Reports','See reports'],
+  ['import','Data','Bulk import products, customers, stock and orders'],
+  ['export','Data','Download data as Excel or CSV files'],
+  ['org','Administration','Edit the organization profile'],
+  ['config','Administration','Change configuration'],
+  ['audit','Administration','See audit logs']
+].map(([k,g,l])=>({k,g,l}));
+const ALL_PERMS = E.PERMS.map(p=>p.k);
+E.ALL_PERMS = ALL_PERMS;
+const BUILTIN_ROLES = {
+  'Sales desk':{desc:'Orders, customers, prices and the review queue',
+    perms:['dashboard','orders_view','orders_create','orders_review','orders_price','orders_approve','orders_cancel','products_view','products_edit','prices_edit','customers_view','customers_edit','inventory_view','reports','import','export']},
+  'Inventory manager':{desc:'Stock, adjustments, receipts and inventory intelligence',
+    perms:['dashboard','products_view','products_edit','prices_edit','inventory_view','inventory_adjust','intel','reports','import','export']},
+  'Warehouse':{desc:'Picking, verification, packing and dispatch',
+    perms:['warehouse_pick','warehouse_dispatch','inventory_view','export']}
+};
+E.BUILTIN_ROLES = BUILTIN_ROLES;
+E.ROLES = { // kept for older screens: descriptions only
+  'Owner':{desc:'Everything, including configuration, users and roles'},
+  'Sales desk':{desc:BUILTIN_ROLES['Sales desk'].desc},
+  'Inventory manager':{desc:BUILTIN_ROLES['Inventory manager'].desc},
+  'Warehouse':{desc:BUILTIN_ROLES['Warehouse'].desc},
+  'Customer portal':{desc:'A customer browsing, ordering and uploading for their own account'}
 };
 E.STATUSES = ['Draft','Pending approval','Confirmed','Picking','Picked','Packed','Dispatched','Delivered','Cancelled'];
 const LIVE = new Set(['Confirmed','Picking','Picked','Packed']);
@@ -58,7 +100,7 @@ E.load = function(){
   const today = LS.dayKey(new Date());
   try{ st = JSON.parse(localStorage.getItem(KEY)||'null'); }catch(e){ st = null; }
   if(!st || st.v!==1) st = blankState(today);
-  if(st.anchor!==today && !changed()){ const s=st.session, c=st.cfg, l=st.learn; st = blankState(today); st.session=s; st.cfg=c; st.learn=l; }
+  if(st.anchor!==today && !changed()){ const s=st.session, c=st.cfg, l=st.learn, us=st.users, ro=st.roles; st = blankState(today); st.session=s; st.cfg=c; st.learn=l; st.users=us; if(ro) st.roles=ro; }
   build();
   save();
 };
@@ -86,7 +128,7 @@ E.loadLive = function(state, session){
 E.isLive = ()=> !!(st && st.mode==='live');
 E.state = ()=>st;
 E.reset = function(){
-  if(st.mode==='live') throw new Error('Refresh is only for the demo'); const s=st.session, c=st.cfg, l=st.learn; st = blankState(LS.dayKey(new Date())); st.session=s; st.cfg=c; st.learn=l; build(); log('Reset demo data','All demo orders, stock and edits regenerated'); save(); };
+  if(st.mode==='live') throw new Error('Refresh is only for the demo'); const s=st.session, c=st.cfg, l=st.learn, us=st.users, ro=st.roles; st = blankState(LS.dayKey(new Date())); st.session=s; st.cfg=c; st.learn=l; st.users=us; if(ro) st.roles=ro; build(); log('Reset demo data','All demo orders, stock and edits regenerated'); save(); };
 E.isStale = ()=> st.mode!=='live' && st.anchor!==LS.dayKey(new Date());
 E.anchor = ()=>st.anchor;
 
@@ -136,7 +178,7 @@ E.txns = sku=> sku ? (bySku[sku]||[]) : W.txns;
 
 /* ---------------- getters ---------------- */
 E.cfg = ()=>Object.assign({}, DEFAULT_CFG, st.cfg);
-E.setCfg = (patch)=>{ Object.assign(st.cfg, patch); intelCache=null; log('Changed configuration', Object.keys(patch).join(', ')); save(); };
+E.setCfg = (patch)=>{ need('config'); Object.assign(st.cfg, patch); intelCache=null; log('Changed configuration', Object.keys(patch).join(', ')); save(); };
 E.products = ()=>W.products;
 E.product = sku=>pmap[sku];
 E.customers = ()=>W.customers;
@@ -151,12 +193,93 @@ E.session = ()=>st.session;
 E.setSession = (patch)=>{ Object.assign(st.session, patch); save(); };
 function user(){ return st.users.find(u=>u.id===st.session.user)||st.users[0]; }
 E.user = user;
+
+/* ---------------- roles and who can do what ---------------- */
+const PERM_TEXT = Object.fromEntries(E.PERMS.map(p=>[p.k,p.l])); PERM_TEXT.owner='Manage users and roles';
+function cleanPerms(a){ return Array.isArray(a) ? ALL_PERMS.filter(k=>a.includes(k)) : []; }
+E.cleanPerms = cleanPerms;
+function roleDefs(){ // every role except Owner: name -> {desc, perms, builtin}
+  const out = {};
+  Object.keys(BUILTIN_ROLES).forEach(n=>{ out[n]={desc:BUILTIN_ROLES[n].desc, perms:BUILTIN_ROLES[n].perms.slice(), builtin:true}; });
+  const own = (st && st.roles) || {};
+  Object.keys(own).forEach(n=>{ if(n==='Owner'||n==='Customer portal'||!own[n]) return; const r=own[n];
+    out[n]={desc:r.desc!=null?String(r.desc):(out[n]?out[n].desc:''), perms:cleanPerms(r.perms), builtin:!!BUILTIN_ROLES[n]}; });
+  return out;
+}
+E.roles = roleDefs;
+E.roleNames = ()=>['Owner'].concat(Object.keys(roleDefs()));
+E.rolePerms = name=> name==='Owner' ? ALL_PERMS.slice() : ((roleDefs()[name]||{}).perms||[]).slice();
+E.permsOf = u=>{ if(!u) return []; if(u.role==='Owner') return ALL_PERMS.slice(); if(u.role==='Customer portal') return [];
+  return Array.isArray(u.perms) ? cleanPerms(u.perms) : E.rolePerms(u.role); };
+function myPerms(){
+  const s=st.session;
+  if(s.role==='Owner') return ALL_PERMS;
+  if(s.role==='Customer portal') return [];
+  if(st.mode==='live' && Array.isArray(s.perms)) return s.perms;
+  const u=(st.users||[]).find(x=>x.id===s.user);
+  return E.permsOf(u && u.role===s.role ? u : {role:s.role});
+}
+E.myPerms = ()=>myPerms().slice();
+E.isOwner = ()=>st.session.role==='Owner';
+E.isPortal = ()=>st.session.role==='Customer portal';
+E.can = (...ks)=> ks.some(k=> k==='owner' ? st.session.role==='Owner' : myPerms().includes(k));
+LS.can = E.can; // for screens added later: LS.can('import'), LS.can('org')
+function need(...ks){
+  if(E.can(...ks)) return;
+  const what = ks.map(k=>(PERM_TEXT[k]||k).toLowerCase()).join(' or ');
+  throw new Error('You don\'t have permission to '+what+'. The owner can change this under Administration > Users.');
+}
+E.need = need;
+E.permText = k=>PERM_TEXT[k]||k;
+/* owner only: change a role's permissions, add a role, remove an unused one */
+E.saveRole = function(name, perms, desc){
+  need('owner'); name=String(name||'').replace(/\s+/g,' ').trim();
+  if(!name) throw new Error('Give the role a name');
+  if(name.length>40) throw new Error('Keep the role name under 40 characters');
+  if(/^(owner|customer portal)$/i.test(name)) throw new Error('"'+name+'" is kept for the app. Choose another name.');
+  const ex = Object.keys(roleDefs()).find(n=>n.toLowerCase()===name.toLowerCase()); if(ex) name = ex;
+  st.roles = st.roles||{};
+  const before = roleDefs()[name];
+  st.roles[name] = {desc: desc!=null ? String(desc).trim() : (before?before.desc:''), perms: cleanPerms(perms)};
+  log(before?'Changed role':'Added role', name+' · '+st.roles[name].perms.length+' permissions'); save();
+};
+E.resetRole = function(name){ need('owner'); if(!BUILTIN_ROLES[name]) return; if(st.roles) delete st.roles[name]; log('Reset role', name); save(); };
+E.deleteRole = function(name){
+  need('owner'); if(BUILTIN_ROLES[name]) throw new Error('Built-in roles can be changed but not removed');
+  const users = (st.users||[]).filter(u=>u.role===name); if(users.length) throw new Error(users.length+' user'+(users.length>1?'s have':' has')+' this role. Give them another role first.');
+  if(st.roles) delete st.roles[name]; log('Removed role', name); save();
+};
+/* owner only, demo mode: in live mode people are added through the Users screen and the database */
+E.saveUser = function(u){
+  need('owner');
+  const name=String(u.name||'').trim(); if(!name) throw new Error('Enter a name');
+  if(u.role!=='Owner' && !roleDefs()[u.role]) throw new Error('Choose a role');
+  const perms = u.role==='Owner' || !Array.isArray(u.perms) ? null : cleanPerms(u.perms);
+  if(u.id){
+    const x=st.users.find(v=>v.id===u.id); if(!x) throw new Error('User not found');
+    if(x.id===st.session.user && x.role==='Owner' && u.role!=='Owner') throw new Error('You can\'t remove your own owner access');
+    x.name=name; x.role=u.role; if(perms) x.perms=perms; else delete x.perms;
+    log('Changed user', name+' · '+u.role+(perms?' · own permissions':'')); save(); return x.id;
+  }
+  const id='U'+(Date.now().toString(36));
+  const nu={id, name, role:u.role}; if(perms) nu.perms=perms; st.users.push(nu);
+  log('Added user', name+' · '+u.role+(perms?' · own permissions':'')); save(); return id;
+};
+E.removeUser = function(id){
+  need('owner'); if(id===st.session.user) throw new Error('You can\'t remove yourself');
+  const i=st.users.findIndex(u=>u.id===id); if(i<0) return; const u=st.users[i]; st.users.splice(i,1); log('Removed user', u.name); save();
+};
 E.audit = ()=>st.audit;
 function log(action, detail, ref){ st.audit.unshift({ts:nowFn(), who: st.session.role==='Customer portal' ? (cmap[st.session.cust]||{}).name+' (portal)' : user().name, action, detail:detail||'', ref:ref||''}); if(st.audit.length>500) st.audit.length=500; }
 E.log = (a,d,r)=>{ log(a,d,r); save(); };
 
 /* ---------------- masters ---------------- */
 E.saveProduct = function(p, isNew){
+  if(isNew) need('products_edit');
+  else { const b=pmap[p.sku]||{}; const priceKeys=['price','floor'];
+    const ch=Object.keys(p).filter(k=>k!=='sku' && p[k]!==undefined && JSON.stringify(p[k])!==JSON.stringify(b[k]));
+    if(ch.some(k=>priceKeys.includes(k))) need('prices_edit');
+    if(ch.some(k=>!priceKeys.includes(k))) need('products_edit'); }
   if(isNew){
     if(pmap[p.sku]) throw new Error('That SKU already exists');
     const np = Object.assign({aliases:[],active:true,isNew:true,lead:5,zone:'Rack A'}, p);
@@ -174,6 +297,7 @@ E.saveProduct = function(p, isNew){
   intelCache=null; save();
 };
 E.saveCustomer = function(c, isNew){
+  need('customers_edit');
   if(isNew){
     const id = 'C'+String(W.customers.length).padStart(3,'0');
     const nc = Object.assign({id, outstanding:0, active:true, portal:false, credit:50000, ship:'Same as billing'}, c, {id});
@@ -200,13 +324,14 @@ function checkFloor(sku, price){
   if(price!=null && +price < b-0.004) throw new Error((p?p.name:sku)+': ₹'+(+price).toFixed(2)+' is below the minimum selling price of ₹'+b.toFixed(2)+'. Customer prices cannot go below it.');
 }
 E.checkFloor = checkFloor;
-E.setSpecial = function(cid, sku, price){
+E.setSpecial = function(cid, sku, price){ need('prices_edit'); setSpecial(cid, sku, price); };
+function setSpecial(cid, sku, price){
   checkFloor(sku, price);
   st.special[cid]=st.special[cid]||{}; st.special[cid][sku]= price==null?null:+price;
   W.special[cid]=W.special[cid]||{};
   if(price==null) delete W.special[cid][sku]; else W.special[cid][sku]=+price;
   log(price==null?'Removed special price':'Set special price', (cmap[cid]||{}).name+' · '+sku+(price==null?'':' · ₹'+price), cid); save();
-};
+}
 E.specials = cid=>W.special[cid]||{};
 /* ---------------- handwriting learning loop ----------------
    Every time someone fixes a line on a handwritten order, the written text is remembered against the product
@@ -252,6 +377,7 @@ E.learnLookup = function(raw, cust){
 };
 /* record a fix made in review: kind is 'correct' (misread), 'replace' (sent a different product) or 'confirm' (ticked an unsure line as right) */
 E.learnFrom = function(raw, sku, opt){
+  if(!E.isPortal()) need('orders_create','orders_review');
   opt=opt||{}; const k=learnKey(raw); if(!k || k.length<2 || !pmap[sku]) return null;
   const L=learnStore(); const minSim=(+E.cfg().learnSimilar||80)/100;
   if(opt.kind!=='replace' && opt.from && opt.from!==sku){  // the old link was wrong for this writing (a replacement says nothing about the reading)
@@ -270,8 +396,8 @@ E.learnFrom = function(raw, sku, opt){
 };
 E.learnUsed = function(id){ const e=learnStore().find(x=>x.id===id); if(e){ e.uses++; e.last=nowFn(); save(); } };
 E.learnList = ()=>learnStore().slice().sort((a,b)=>b.last-a.last);
-E.learnRemove = function(id){ const L=learnStore(); const i=L.findIndex(x=>x.id===id); if(i<0) return; const e=L[i]; L.splice(i,1); log('Removed learned handwriting', '"'+e.key+'" → '+e.sku, e.sku); save(); };
-E.learnPromote = function(id){ const e=learnStore().find(x=>x.id===id); if(!e) return; e.rejects=0; e.count=Math.max(e.count, E.learnAutoAt()); e.autoSince=nowFn(); log('Approved learned handwriting', '"'+e.key+'" → '+e.sku+' now links itself', e.sku); save(); };
+E.learnRemove = function(id){ need('orders_review'); const L=learnStore(); const i=L.findIndex(x=>x.id===id); if(i<0) return; const e=L[i]; L.splice(i,1); log('Removed learned handwriting', '"'+e.key+'" → '+e.sku, e.sku); save(); };
+E.learnPromote = function(id){ need('orders_review'); const e=learnStore().find(x=>x.id===id); if(!e) return; e.rejects=0; e.count=Math.max(e.count, E.learnAutoAt()); e.autoSince=nowFn(); log('Approved learned handwriting', '"'+e.key+'" → '+e.sku+' now links itself', e.sku); save(); };
 E.learned = sku=>learnStore().filter(e=>e.sku===sku && e.kind!=='replace' && strength(e)>0);
 E.allLearned = ()=>{ const m={}; learnStore().forEach(e=>{ if(e.kind!=='replace' && E.isAuto(e)) (m[e.sku]=m[e.sku]||[]).push(e.key); }); return m; };
 /* usual replacements for a product, learned from 'replace' fixes */
@@ -281,7 +407,7 @@ E.subsFor = function(sku){ const m={}; learnStore().filter(e=>e.kind==='replace'
 
 /* ---------------- pricing ---------------- */
 E.catDisc = ()=>Object.assign({}, LS.CAT_DISC, (st.cfg&&st.cfg.catDisc)||{});
-E.setCatDisc = (cat, pct)=>{ st.cfg.catDisc=Object.assign({}, st.cfg.catDisc||{}, {[cat]:+pct}); log('Changed category rate', cat+' '+(pct>0?'+':'')+pct+'%'); save(); };
+E.setCatDisc = (cat, pct)=>{ need('prices_edit'); st.cfg.catDisc=Object.assign({}, st.cfg.catDisc||{}, {[cat]:+pct}); log('Changed category rate', cat+' '+(pct>0?'+':'')+pct+'%'); save(); };
 E.priceFor = function(cid, sku){
   const p = pmap[sku], c = cmap[cid];
   if(!p) return {price:0, source:'none', list:0};
@@ -370,7 +496,11 @@ E.creditCheck = function(cid, value){
 /* single entry point for every channel */
 E.createOrder = function(spec){
   const cfg = E.cfg();
+  const portalUser = E.isPortal();
+  if(portalUser){ if(spec.cust!==st.session.cust) throw new Error('A customer can only order for their own account'); }
+  else need('orders_create');
   const c = cmap[spec.cust]; if(!c) throw new Error('Choose a customer');
+  if(!portalUser && (spec.lines||[]).some(l=>l.priceOverride!=null && l.priceOverride!=='')) need('orders_price');
   const lines = [];
   for(const l of spec.lines||[]){
     const p = pmap[l.sku]; if(!p) throw new Error('Unknown product '+l.sku);
@@ -399,10 +529,11 @@ E.createOrder = function(spec){
     else if(o.ch==='handwritten') target = spec.reviewed ? (spec.fromPortal && cfg.portalApproval ? 'Pending approval' : 'Confirmed') : 'Draft';
     else target = cfg.staffAutoConfirm ? 'Confirmed' : 'Draft';
   }
+  if(target==='Confirmed' && !portalUser && !E.can('orders_approve')){ o.st='Pending approval'; hist(o,'Waiting for approval'); target=null; }
   if(target==='Confirmed'){
-    if(cc.ok===false && cfg.creditCheck==='block'){ o.st='Pending approval'; hist(o,'Held for approval: over credit limit'); }
+    if(cc.ok===false && cfg.creditCheck==='block' && (portalUser || !E.can('orders_credit'))){ o.st='Pending approval'; hist(o,'Held for approval: over credit limit'); }
     else confirm(o);
-  } else { o.st = target; if(target==='Pending approval') hist(o,'Waiting for approval'); }
+  } else if(target){ o.st = target; if(target==='Pending approval') hist(o,'Waiting for approval'); }
   save();
   return o;
 };
@@ -437,13 +568,15 @@ function learnPrices(o){
     const cur=E.priceFor(o.cust,l.sku);
     if(Math.abs(cur.price-l.price)<0.005) return;
     if(l.price < E.basePrice(l.sku)-0.004) return;
-    E.setSpecial(o.cust, l.sku, l.price); saved.push((pmap[l.sku]||{}).name+' ₹'+(+l.price).toFixed(2));
+    setSpecial(o.cust, l.sku, l.price); saved.push((pmap[l.sku]||{}).name+' ₹'+(+l.price).toFixed(2));
   });
   if(saved.length){ o.pricesSaved=saved.length; hist(o,'Saved '+saved.length+' changed price'+(saved.length>1?'s':'')+' to customer pricing: '+saved.join(', ')); }
   return saved;
 }
 E.updateDraft = function(id, lines, note){
-  const o=omap[id]; if(!['Draft','Pending approval'].includes(o.st)) throw new Error('Only draft or pending orders can be edited');
+  need('orders_create','orders_review','orders_approve');
+  const o=omap[id];
+  if(lines.some(l=>l.src==='Manual price' && l.q>0 && !(o.lines||[]).some(x=>x.sku===l.sku && x.src==='Manual price' && Math.abs(x.price-l.price)<0.005))) need('orders_price'); if(!['Draft','Pending approval'].includes(o.st)) throw new Error('Only draft or pending orders can be edited');
   const c=cmap[o.cust];
   lines.forEach(l=>{ if(l.price!=null && l.q>0 && l.src==='Manual price') checkFloor(l.sku, l.price); });
   o.lines = lines.map(l=>{ const p=pmap[l.sku]; const pr=E.priceFor(c.id,p.sku); return {sku:p.sku,q:+l.q,price:l.price!=null?+l.price:pr.price,gst:p.gst,src:l.src||pr.source,raw:l.raw,conf:l.conf}; }).filter(l=>l.q>0);
@@ -451,25 +584,29 @@ E.updateDraft = function(id, lines, note){
   hist(o,'Edited ('+o.lines.length+' lines)'); touch(o); log('Edited order', o.id, o.id); save();
 };
 E.confirm = function(id){
+  need('orders_approve');
   const o=omap[id]; if(!['Draft','Pending approval'].includes(o.st)) throw new Error('Order is already '+o.st);
   if(!o.lines.length) throw new Error('This order has no lines');
   const cfg=E.cfg(); const cc=E.creditCheck(o.cust, E.orderTotals(o).total);
-  if(!cc.ok && cfg.creditCheck==='block' && st.session.role!=='Owner') throw new Error('Over credit limit. Only the owner can approve it.');
+  if(!cc.ok && cfg.creditCheck==='block' && !E.can('orders_credit')) throw new Error('Over credit limit. Only the owner, or someone allowed to approve orders over a credit limit, can approve it.');
   const shorts = confirm(o); touch(o);
   log(o.ch==='portal'?'Approved portal order':'Confirmed order', o.id+' · '+cmap[o.cust].name, o.id); save(); return shorts;
 };
 E.cancel = function(id, reason){
+  need('orders_cancel');
   const o=omap[id]; if(['Dispatched','Delivered','Cancelled'].includes(o.st)) throw new Error('Order is already '+o.st);
   if(LIVE.has(o.st)) release(o,'Order cancelled');
   o.st='Cancelled'; o.cancelReason=reason||''; hist(o,'Cancelled'+(reason?': '+reason:'')); touch(o);
   log('Cancelled order', o.id+(reason?' · '+reason:''), o.id); save();
 };
 E.startPicking = function(id, by){
+  need('warehouse_pick');
   const o=omap[id]; if(o.st!=='Confirmed') throw new Error('Only confirmed orders can be picked');
   o.st='Picking'; o.pick={ts:null, started:nowFn(), by:by||user().name, lines:o.lines.map(()=>({picked:null, ok:false}))};
   hist(o,'Picking started by '+o.pick.by); touch(o); log('Started picking', o.id, o.id); save();
 };
 E.setPick = function(id, i, picked, ok){
+  need('warehouse_pick');
   const o=omap[id]; if(o.st!=='Picking') return;
   if(!o.pick||!o.pick.lines) o.pick={ts:null,by:user().name,lines:o.lines.map(()=>({picked:null,ok:false}))};
   const pl=o.pick.lines[i];
@@ -491,6 +628,7 @@ E.pickCheck = function(o){
 };
 function fmtQ(n){ return Math.round(n*1000)/1000; }
 E.completePicking = function(id, acceptShort){
+  need('warehouse_pick');
   const o=omap[id]; if(o.st!=='Picking') throw new Error('Order is not being picked');
   const issues = E.pickCheck(o);
   const blocking = issues.filter(x=>x.kind!=='short');
@@ -510,11 +648,13 @@ E.completePicking = function(id, acceptShort){
   touch(o); log('Verified picking', o.id+(shortL.length?' · '+shortL.length+' short':''), o.id); save();
 };
 E.pack = function(id, rec){
+  need('warehouse_dispatch');
   const o=omap[id]; if(o.st!=='Picked') throw new Error('Verify picking before packing');
   o.pack = {ts:nowFn(), by:rec.by||user().name, pkgs:rec.pkgs||'', note:rec.note||''};
   o.st='Packed'; hist(o,'Packed: '+(rec.pkgs||'')); touch(o); log('Packed order', o.id+' · '+(rec.pkgs||''), o.id); save();
 };
 E.dispatch = function(id, rec){
+  need('warehouse_dispatch');
   const o=omap[id]; if(o.st!=='Packed') throw new Error('Pack the order before dispatch');
   o.lines.forEach(l=>{ const q = shipQty(o,l); const r=resOf(o,l); if(q>0||r>0) post(l.sku,'ISSUE',-q,-r,o.id,'Dispatched to customer'); l.res=0; });
   o.disp = {ts:nowFn(), vehicle:rec.vehicle||'', driver:rec.driver||'', invoice:'INV-'+o.id.slice(4)};
@@ -523,6 +663,7 @@ E.dispatch = function(id, rec){
   touch(o); log('Dispatched order', o.id+' · '+(rec.vehicle||''), o.id); save();
 };
 E.deliver = function(id){
+  need('warehouse_dispatch','orders_approve');
   const o=omap[id]; if(o.st!=='Dispatched') throw new Error('Order is not dispatched');
   o.st='Delivered'; o.deliveredAt=nowFn(); hist(o,'Delivered'); touch(o); log('Marked delivered', o.id, o.id); save();
 };
@@ -530,6 +671,7 @@ E.reservationAgeH = o=> o.confirmedAt ? (nowFn()-o.confirmedAt)/36e5 : (nowFn()-
 
 /* ---------------- inventory actions ---------------- */
 E.adjust = function(sku, delta, reason){
+  need('inventory_adjust');
   delta=+delta; if(!delta) throw new Error('Enter a quantity to add or remove');
   if(!reason) throw new Error('A reason is required for every adjustment');
   const b=E.bal(sku); if(b.P+delta<0) throw new Error('That would make physical stock negative');
@@ -537,6 +679,7 @@ E.adjust = function(sku, delta, reason){
   post(sku,'ADJUST',delta,0,ref,reason); log('Stock adjustment', sku+' '+(delta>0?'+':'')+delta+' · '+reason, sku); save(); return ref;
 };
 E.receive = function(sku, qty, supplier, note){
+  need('inventory_adjust');
   qty=+qty; if(!(qty>0)) throw new Error('Enter the quantity received');
   const ref='GRN-'+(st.grn++);
   post(sku,'RECEIPT',qty,0,ref,(supplier||'Supplier')+(note?' · '+note:'')); log('Goods received', sku+' +'+qty+' · '+(supplier||''), sku); save(); return ref;

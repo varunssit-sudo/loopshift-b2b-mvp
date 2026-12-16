@@ -62,17 +62,34 @@ Turned on by filling in `config.js` with a Supabase project's URL and its public
 
 - Sign-in is Supabase Auth (email and password). Anyone can create an account, but an account opens nothing on its own.
 - The first time, only the email named in `supabase/schema.sql` can set up: it names the first business and becomes the admin, who can add more businesses for either edition.
-- An owner adds people on **Users** with a role (Owner, Sales desk, Inventory manager, Warehouse) and gets a one-time **join code** for each (valid 7 days, for that email only, stored only as a fingerprint). The person creates an account with that email and enters the code. Switching someone off or removing them takes effect at once.
+- An owner adds people on **Users** with a role and gets a one-time **join code** for each (valid 7 days, for that email only, stored only as a fingerprint). The person creates an account with that email and enters the code. Switching someone off or removing them takes effect at once.
 - Each business starts empty. The dashboard offers CSV imports for products, customers and opening stock, or loading a LoopShift Excel file.
 - Everything a business holds is in the `records` table, one row per product, customer, order, stock movement, special price, learning entry, audit entry and setting. Saves send only the rows that changed. Each save carries the version it started from; if someone else saved in between, nothing is overwritten and the app asks that person to reload.
-- Row level security is on for every table. Browsers can only read businesses they belong to, and every change goes through database functions that check membership. Only owners can change the configuration and the team. Other role limits are applied in the app.
+- Row level security is on for every table. Browsers can only read businesses they belong to, and every change goes through database functions that check membership. Every saved row is also checked against the person's permissions (see below), so a limit holds even if someone gets round the screen.
 - Views for reports in Supabase: `v_products`, `v_customers`, `v_orders`, `v_order_lines`, `v_stock_movements`, `v_special_prices`, `v_stock`.
 - **Configuration → Download as Excel** saves a copy of everything as a workbook with one sheet per table. Claude API keys stay in each browser and photos of handwritten notes are not stored.
+
+## Users, roles and permissions
+
+The **Owner** is the super user: every permission, and the only one who adds people, changes roles and sets what each person can do. There can be more than one owner.
+
+Everyone else gets what their role allows, or a list of their own. The owner sets both under **Administration**:
+
+- **Users**: add, change or remove a person; pick their role; tick "Choose permissions for this person" to give them their own list.
+- **Roles**: see every permission against every role; change a role (it changes for everyone with that role); add a role such as Accountant; put a built-in role back to its standard list; remove a custom role nobody has.
+
+Permissions: dashboard; see orders; create orders and upload handwritten notes; review handwritten orders; change a line price; confirm and approve orders; approve over a credit limit; cancel or reject orders; pick and verify; pack, dispatch and mark delivered; see products; add and edit products; change prices (list, minimum, category rates, customer prices); see customers; add and edit customers and credit limits; see stock; adjust stock and receive goods; inventory intelligence; reports; bulk import; download data; organization profile; configuration; audit logs.
+
+Standard roles (the owner can change them): **Sales desk** – orders end to end except approving over a credit limit, products and prices, customers, seeing stock, reports, import and download. **Inventory manager** – products and prices, stock changes, inventory intelligence, reports, import and download. **Warehouse** – picking, packing and dispatch, seeing stock, download. The customer portal is separate and only ever sees that customer's own account.
+
+Where it is enforced: the menu and buttons hide what a person can't use; the app refuses the action; and, when signed in, the database checks every saved row against the person's permissions (`change_problem` in `supabase/schema.sql`) and refuses anything outside them. Without "confirm and approve", a person's new orders wait in the review queue for someone who has it.
+
+Not covered: every member of a business can read all of that business's data (the screens hide what they don't need). The database checks a credit-limit approval against the credit flag set when the order was made.
 
 **Setting it up**
 
 1. Create a free Supabase project.
-2. Open `supabase/schema.sql`, replace `you@example.com` with the owner's email, and run the whole file in the Supabase SQL Editor. It can be run again safely.
+2. Open `supabase/schema.sql`, replace `you@example.com` with the owner's email, and run the whole file in the Supabase SQL Editor. It can be run again safely, and should be run again after an update that changes it.
 3. In Authentication, switch off **Confirm email** (Supabase's built-in mail only reaches the project's own team and 2 messages an hour; the join code is what proves someone belongs). Turn it back on once you add your own mail service under Authentication → SMTP.
 4. In Authentication → URL Configuration, set the Site URL to the site's address and add `<site address>**` to the Redirect URLs.
 5. Put the Project URL and the anon public key into `config.js`. Never put the service_role key in the site.

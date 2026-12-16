@@ -13,7 +13,7 @@ const MODE_KEY = 'loopshift-mode-'+ED, BIZ_KEY = 'loopshift-biz-'+ED;
 const BASE = (document.currentScript && document.currentScript.src || '').replace(/cloud\.js(\?.*)?$/, '');
 C.enabled = !!(CFG.supabaseUrl && CFG.supabaseAnonKey);
 
-let sb = null, me = null, setup = null, businesses = [], biz = null, version = 0, team = [], last = new Map();
+let sb = null, me = null, setup = null, businesses = [], biz = null, version = 0, team = [], last = new Map(), access = null;
 let dirty = false, saving = false, again = false, timer = null, status = 'saved', blocked = false, recovering = false;
 
 /* ---------- database calls ---------- */
@@ -228,13 +228,16 @@ async function openBusiness(id){
   const d = await loadAll(id);
   biz = {id, name:d.name, role:(found&&found.role)||'Owner'}; version = d.version;
   localStorage.setItem(BIZ_KEY, id);
+  // what this person may do comes from the database, which also checks every save against it
+  access = await rpc('my_access', {p_biz:id}); if(!access) throw new Error('You are not a member of this business');
+  biz.role = access.role;
   try{ team = await rpc('list_members', {p_biz:id}); }catch(e){ team = [{email:me.email, name:me.name, role:biz.role, active:true}]; }
   const mine = team.find(u=>u.email===me.email); if(mine && mine.name) me.name = mine.name;
   const empty = !d.rows.length;
   const state = empty ? E.liveBlank({company:biz.name}) : LS.Records.toState(d.rows);
   startLive(state, empty);
 }
-function sessionFor(){ return {user:me.email, role:biz.role, users:team.filter(u=>u.active!==false).map(u=>({id:u.email, name:u.name||u.email, role:u.role}))}; }
+function sessionFor(){ return {user:me.email, role:biz.role, perms:(access&&access.perms)||[], users:team.filter(u=>u.active!==false).map(u=>{ const x={id:u.email, name:u.name||u.email, role:u.role}; if(Array.isArray(u.perms)) x.perms=u.perms; return x; })}; }
 function startLive(state, isNew){
   E.loadLive(state, sessionFor());
   if(!E.users().some(u=>u.id===me.email)) E.users().push({id:me.email, name:me.name, role:biz.role});
@@ -274,6 +277,7 @@ async function flush(){
   saving = true; setStatus('saving');
   try{
     const ch = LS.Records.diff(last, LS.Records.fromState(E.state()));
+    if(!E.isOwner()){ const kept=ch.deletes.filter(d=>d[0]!=='audit'); ch.deletes.filter(d=>d[0]==='audit').forEach(d=>last.delete(d[0]+KEYSEP+d[1])); ch.deletes=kept; }
     const batches = []; for(let i=0;i<ch.upserts.length;i+=3000) batches.push(ch.upserts.slice(i,i+3000));
     if(!batches.length && ch.deletes.length) batches.push([]);
     dirty = false;
@@ -289,6 +293,7 @@ async function flush(){
     if(e.conflict){ blocked = true; setStatus('conflict'); conflict(); }
     else if(e.auth){ blocked = true; setStatus('error'); UI.modal('Please sign in again', `<p>Your sign-in has run out. Your last changes are not saved.</p>`, `<button class="btn primary" data-act="cloud-signout">Sign in again</button>`); }
     else if(/not a member/i.test(e.message)){ blocked = true; setStatus('error'); UI.modal('You no longer have access', `<p>The owner of ${esc(biz.name)} has switched off your access, so your last changes were not saved.</p>`, `<button class="btn primary" data-act="cloud-signout">Sign out</button>`); }
+    else if(e.code==='42501'){ blocked = true; setStatus('conflict'); UI.modal('That change was not saved', `<p>${esc(e.message)}</p><p>The owner may have changed what you can do. Reload to see the latest data and your current permissions.</p>`, `<button class="btn primary" data-act="cloud-reload">Reload the latest data</button>`); }
     else { setStatus('error', e.message); clearTimeout(timer); timer = setTimeout(flush, e.offline?8000:5000); }
   }finally{
     saving = false;
@@ -317,14 +322,15 @@ document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState=
 /* ---------- team screen (signed-in mode) ---------- */
 const V = UI.V, A = UI.A;
 const demoUsers = V.users;
-const ROLES = ['Owner','Sales desk','Inventory manager','Warehouse'];
 async function reloadTeam(){ team = await rpc('list_members', {p_biz:biz.id}); E.state().users = sessionFor().users; UI.rerender(); }
+async function reloadAccess(){ access = await rpc('my_access', {p_biz:biz.id}); if(access){ biz.role=access.role; E.setSession({role:access.role, perms:access.perms}); } UI.rerender(); }
+C.reloadAccess = reloadAccess;
 V.users = function(){
   if(!E.isLive()) return demoUsers.apply(this, arguments);
-  const canManage = biz.role==='Owner';
+  const canManage = E.isOwner();
   return `<div class="page"><div class="ph"><div><h1>Users</h1><p class="sub">People who can open ${esc(biz.name)}</p></div>${canManage?`<div class="ph-a"><button class="btn primary" data-act="acct-add">${UI.icon('plus')}Add user</button></div>`:''}</div>
-  <div class="card"><div class="tw"><table class="t"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th>${canManage?'<th></th>':''}</tr></thead><tbody>${team.map(u=>`<tr><td><b>${esc(u.name||'')}</b>${u.admin?' <span class="chip">Admin</span>':''}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>${u.active===false?'<span class="muted">Switched off</span>':u.joined?'Can open':'<span class="muted">Waiting to join</span>'}</td>${canManage?`<td class="r nowrap">${u.email===me.email?'':`<button class="btn sm" data-act="acct-edit" data-e="${esc(u.email)}">Change</button>`}</td>`:''}</tr>`).join('')}</tbody></table></div>
-  <p class="small muted">Everyone here sees the same data. Someone you add creates their own account with the same email, then enters the join code you send them. What each role can open is shown under Roles.</p></div>
+  <div class="card"><div class="tw"><table class="t"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Permissions</th><th>Status</th>${canManage?'<th></th>':''}</tr></thead><tbody>${team.map(u=>`<tr><td><b>${esc(u.name||'')}</b>${u.admin?' <span class="chip">Admin</span>':''}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td class="small">${esc(UI.permSummary({role:u.role, perms:u.perms}))}</td><td>${u.active===false?'<span class="muted">Switched off</span>':u.joined?'Can open':'<span class="muted">Waiting to join</span>'}</td>${canManage?`<td class="r nowrap">${u.email===me.email?'':`<button class="btn sm" data-act="acct-edit" data-e="${esc(u.email)}">Change</button>`}</td>`:''}</tr>`).join('')}</tbody></table></div>
+  <p class="small muted">Everyone here sees the same data. Someone you add creates their own account with the same email, then enters the join code you send them. The owner can do everything. What every other role can do is set under <a href="#roles">Roles</a>, and you can give one person their own list.</p></div>
   ${setup&&setup.is_admin?adminCard():''}</div>`;
 };
 function adminCard(){
@@ -335,12 +341,12 @@ function adminCard(){
 A['acct-add'] = ()=>UI.modal('Add user', `<form id="af" data-submit="acct-save" class="form-grid">
   <label class="f wide">Name<input name="name" required></label>
   <label class="f wide">Email<input name="email" type="email" required></label>
-  <label class="f wide">Role<select name="role">${ROLES.map(r=>`<option>${esc(r)}</option>`).join('')}</select></label></form>
+  ${UI.userPermFields('Sales desk', null)}</form>
   <p class="small muted">Next you'll get a join code to send them with this page's address. They create an account with this email, then enter the code.</p>`,
   `<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="af">Add user</button>`);
 A['acct-save'] = async f=>{
   const d=UI.formData(f); busy(f,true);
-  try{ const code = await rpc('set_member', {p_biz:biz.id, p_email:d.email, p_name:d.name, p_role:d.role, p_active:true}); E.log('Added user', d.name+' · '+d.role); await reloadTeam(); showCode(d.name, d.email, code); }
+  try{ const code = await rpc('set_member', {p_biz:biz.id, p_email:d.email, p_name:d.name, p_role:d.role, p_active:true, p_new_code:false, p_perms:UI.permsChosen(f)}); E.log('Added user', d.name+' · '+d.role); await reloadTeam(); showCode(d.name, d.email, code); }
   catch(e){ busy(f,false); UI.err(e); }
 };
 function showCode(name, email, code){
@@ -354,14 +360,14 @@ function showCode(name, email, code){
 A['acct-edit'] = el=>{
   const u=team.find(x=>x.email===el.dataset.e); if(!u) return;
   UI.modal('Change '+(u.name||u.email), `<form id="ef" data-submit="acct-update" class="form-grid"><input type="hidden" name="email" value="${esc(u.email)}">
-    <label class="f wide">Role<select name="role">${ROLES.map(r=>`<option ${r===u.role?'selected':''}>${esc(r)}</option>`).join('')}</select></label>
+    ${UI.userPermFields(u.role, Array.isArray(u.perms)?u.perms:null)}
     <label class="tick wide"><input type="checkbox" name="active" ${u.active!==false?'checked':''}>Can open this business</label>
     ${u.joined?'':`<label class="tick wide"><input type="checkbox" name="newcode">Make a new join code (they haven't joined yet)</label>`}</form>`,
     `<button class="btn danger-ghost" data-act="acct-remove" data-e="${esc(u.email)}">Remove</button><button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="ef">Save</button>`);
 };
 A['acct-update'] = async f=>{
   const d=UI.formData(f); busy(f,true);
-  try{ const code = await rpc('set_member', {p_biz:biz.id, p_email:d.email, p_name:'', p_role:d.role, p_active:!!d.active, p_new_code:!!d.newcode}); E.log('Changed user', d.email+' · '+d.role+(d.active?'':' · switched off')); await reloadTeam(); const u=team.find(x=>x.email===d.email)||{}; showCode(u.name||d.email, d.email, code); }
+  try{ const code = await rpc('set_member', {p_biz:biz.id, p_email:d.email, p_name:'', p_role:d.role, p_active:!!d.active, p_new_code:!!d.newcode, p_perms:UI.permsChosen(f)}); E.log('Changed user', d.email+' · '+d.role+(d.active?'':' · switched off')); await reloadTeam(); const u=team.find(x=>x.email===d.email)||{}; showCode(u.name||d.email, d.email, code); }
   catch(e){ busy(f,false); UI.err(e); }
 };
 A['acct-remove'] = async el=>{

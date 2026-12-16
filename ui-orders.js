@@ -115,7 +115,7 @@ V.order = function(id, key){
   const hasAi = o.lines.some(l=>l.conf!=null);
   let actions='';
   if(!portal){
-    const desk = role==='Owner'||role==='Sales desk', wh = role==='Owner'||role==='Warehouse';
+    const desk = E.can('orders_create','orders_review','orders_approve','orders_cancel'), wh = E.can('warehouse_pick','warehouse_dispatch');
     if(o.st==='Draft' && desk) actions+=`<a class="btn" href="#order-edit-${o.id}">${UI.icon('edit')}Review and edit</a><button class="btn primary" data-act="ord-confirm" data-id="${o.id}">${UI.icon('check')}Confirm order</button>`;
     if(o.st==='Pending approval' && desk) actions+=`<a class="btn" href="#order-edit-${o.id}">${UI.icon('edit')}Edit</a><button class="btn primary" data-act="ord-confirm" data-id="${o.id}">${UI.icon('check')}Approve order</button>`;
     if(o.st==='Confirmed' && wh) actions+=`<button class="btn primary" data-act="pick-start" data-id="${o.id}">${UI.icon('warehouse')}Start picking</button>`;
@@ -284,7 +284,7 @@ V.upload = function(param, key){
   UI.after=()=>drawSamples();
   const key_ = UI.aiKey();
   return `<div class="page"><div class="ph"><div><h1>${portal?'Upload a handwritten order':'Handwritten order upload'}</h1><p class="sub">Photo of a note in Hindi, English or both. The reading is checked against the catalogue${portal?'':' and the customer\'s prices'} before anything is reserved.</p></div></div>
-  ${!key_?`<div class="note info">${UI.icon('sparkles')}<span>${portal?'Sample notes use a prepared reading in this demo.':'No Claude API key is set, so the three sample notes use a prepared reading and typed text is matched in the browser. '+(UI.can('admin')?'<a href="#config">Add a key in Configuration</a> to read your own photos with Claude.':'')}</span></div>`:`<div class="note ok">${UI.icon('sparkles')}<span>Photos are read by Claude (${esc(E.cfg().aiModel)}) using the API key saved in this browser.</span></div>`}
+  ${!key_?`<div class="note info">${UI.icon('sparkles')}<span>${portal?'Sample notes use a prepared reading in this demo.':'No Claude API key is set, so the three sample notes use a prepared reading and typed text is matched in the browser. '+(E.can('config')?'<a href="#config">Add a key in Configuration</a> to read your own photos with Claude.':'')}</span></div>`:`<div class="note ok">${UI.icon('sparkles')}<span>Photos are read by Claude (${esc(E.cfg().aiModel)}) using the API key saved in this browser.</span></div>`}
   <div class="grid-up">
    <div class="card"><div class="card-h"><h2>1. Choose the note</h2></div>
     <div class="samples">${LS.SAMPLE_NOTES.map(n=>`<button class="sample ${s.src===n.id?'on':''}" data-act="up-sample" data-id="${n.id}" data-portal="${portal?1:''}"><canvas id="mini-${n.id}" width="224" height="176" aria-label="${esc(n.title)}"></canvas><span>${esc(n.title)}</span></button>`).join('')}</div>

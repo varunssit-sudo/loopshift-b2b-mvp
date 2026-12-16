@@ -437,3 +437,11 @@ body.gated .top,body.gated .layout{display:none}
 .code-box{display:flex;flex-direction:column;gap:10px;margin:12px 0;padding:12px 14px;border:1px solid var(--color-border);border-radius:var(--radius-md);background:var(--color-bg)}
 .code-box .mono{word-break:break-all}
 .code-big{font-size:1.4rem;letter-spacing:.12em}
+
+/* permissions */
+.perm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px 16px;margin-top:8px}
+.perm-g{border:1px solid var(--color-border);border-radius:var(--radius-md);padding:8px 12px 10px;margin:0;display:flex;flex-direction:column;gap:6px}
+.perm-g legend{font-size:var(--text-xs);font-weight:600;color:var(--color-text-secondary);padding:0 4px}
+.perm-wrap.is-off{opacity:.55}
+.perm-t th .btn{margin-top:6px}
+.perm-t tr.perm-gh td{background:var(--color-surface-2, var(--color-surface));padding-top:12px}

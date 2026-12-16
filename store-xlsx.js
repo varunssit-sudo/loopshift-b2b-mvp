@@ -22,6 +22,7 @@ const SHEETS = {
   OrderHistory: [['order','Order'],['ts','When','d'],['who','Who'],['msg','What happened']],
   StockMovements: [['ts','When','d'],['sku','SKU'],['type','Type'],['dP','Physical change','n'],['dR','Reserved change','n'],['ref','Reference'],['note','Note'],['by','By']],
   Learning: [['key','Written text'],['sku','Product SKU'],['kind','Kind'],['from','Instead of SKU'],['count','Fixes','n'],['rejects','Against','n']],
+  Roles: [['name','Role'],['desc','Description'],['perms','Permissions','l']],
   Audit: [['ts','When','d'],['who','Who'],['action','Action'],['detail','Detail'],['ref','Reference']]
 };
 const DROP = {Orders:['lines','hist','image']}; // kept elsewhere (lines, history) or not kept (photos)
@@ -132,8 +133,9 @@ function toWorkbook(ExcelJS, st, meta){
   addTable(wb, 'Learning', st.learn||[], SHEETS.Learning);
   keyValue(wb, 'Settings', Object.assign({}, st.cfg||{}));
   keyValue(wb, 'Counters', {nextOrderNumber:st.seq, nextReceiptNumber:st.grn, nextAdjustmentNumber:st.adj, startedAt:st.t0, aliases:st.aliases||{}});
+  addTable(wb, 'Roles', Object.keys(st.roles||{}).map(n=>({name:n, desc:st.roles[n].desc||'', perms:st.roles[n].perms||[]})), SHEETS.Roles, {noExtra:true});
   addTable(wb, 'Audit', st.audit||[], SHEETS.Audit);
-  addTable(wb, 'Team', (meta.team||[]).map(u=>({name:u.name, email:u.email, role:u.role, active:u.active!==false})), [['name','Name'],['email','Email'],['role','Role'],['active','Active','b']], {noExtra:true});
+  addTable(wb, 'Team', (meta.team||[]).map(u=>({name:u.name, email:u.email, role:u.role, perms:Array.isArray(u.perms)?u.perms:null, active:u.active!==false})), [['name','Name'],['email','Email'],['role','Role'],['perms','Own permissions','l'],['active','Active','b']], {noExtra:true});
   return wb;
 }
 
@@ -149,6 +151,7 @@ function fromWorkbook(wb){
   st.txns = readTable(wb,'StockMovements',SHEETS.StockMovements).filter(t=>t.sku).sort((a,b)=>a.ts-b.ts);
   st.learn = readTable(wb,'Learning',SHEETS.Learning);
   st.cfg = readKeyValue(wb,'Settings');
+  st.roles = {}; readTable(wb,'Roles',SHEETS.Roles).forEach(r=>{ if(r.name) st.roles[String(r.name).trim()] = {desc:r.desc||'', perms:r.perms||[]}; });
   const k = readKeyValue(wb,'Counters');
   st.seq = +k.nextOrderNumber||null; st.grn = +k.nextReceiptNumber||null; st.adj = +k.nextAdjustmentNumber||null; st.t0 = +k.startedAt||null; st.aliases = k.aliases||{};
   // never reuse a number that's already in the data

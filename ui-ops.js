@@ -5,7 +5,7 @@ const LS=window.LS, E=LS.E, UI=LS.UI, V=UI.V, A=UI.A, ON=UI.on, esc=UI.esc;
 const DAY=864e5;
 const part=(id,html)=>{ const el=document.getElementById(id); if(el) el.innerHTML=html; };
 const catName=id=>(E.cat(id)||{}).name||id;
-const editInv=()=>UI.can('inventory')===true;
+const editInv=()=>E.can('inventory_adjust');
 const opsInit=()=>{ UI.state.cat={q:'',cat:'',view:'grid',n:60,active:'1'}; UI.state.cu={q:'',cat:''}; UI.state.cp={q:'',only:false}; UI.state.so={q:'',cat:'',flt:'',n:80}; UI.state.mv={type:'',days:7,n:150}; UI.state.cl={c:'',q:''}; UI.state.rp={a:''}; UI.state.rs={days:30}; UI.state.au={q:''}; UI.state.lr={q:'',f:''}; };
 opsInit(); UI.stateInit.push(opsInit);
 const daysTxt=d=>d==null?'No demand':d>=999?'999+':Math.max(0,Math.round(d))+'';
@@ -50,7 +50,7 @@ V.product=function(sku){
   const ser=E.series(sku,60);
   const ag=r.ageing.buckets;
   return `<div class="page"><div class="ph"><div><a class="crumb" href="#catalogue">${UI.icon('back')}Catalogue</a><div class="ph-t">${UI.thumb(p,56)}<div><h1>${esc(p.name)} ${p.active?'':'<span class="chip muted">Inactive</span>'}</h1><p class="sub"><span class="hi">${esc(p.hi)}</span> · <span class="sku">${p.sku}</span> · ${esc(catName(p.cat))}</p></div></div></div>
-   <div class="ph-a">${UI.can('products')?`<button class="btn" data-act="prod-edit" data-sku="${sku}">${UI.icon('edit')}Edit</button>`:''}${editInv()?`<a class="btn" href="#adjustments-${sku}">Adjust or receive stock</a>`:''}</div></div>
+   <div class="ph-a">${E.can('products_edit','prices_edit')?`<button class="btn" data-act="prod-edit" data-sku="${sku}">${UI.icon('edit')}Edit</button>`:''}${editInv()?`<a class="btn" href="#adjustments-${sku}">Adjust or receive stock</a>`:''}</div></div>
   <div class="kpis">${UI.kpi('Physical',UI.q(b.P),'In the warehouse')}${UI.kpi('Reserved',UI.q(b.R),'For confirmed orders')}${UI.kpi('Available',UI.q(b.A),'Physical minus reserved',null,b.A<=r.ss&&r.add>0?'bad':'')}${UI.kpi('Days of stock',daysTxt(r.daysLeft),r.add>0?UI.q(Math.round(r.add*10)/10)+' sold a day':'No sales in '+cfg.reviewDays+' days')}</div>
   <div class="grid2">
    <div class="card"><div class="card-h"><h2>Inventory intelligence</h2>${UI.clsChip(r.cls)}</div>
@@ -61,7 +61,7 @@ V.product=function(sku){
     <div class="card-h"><h2>Stock age</h2></div><div class="ageing">${['0–30','31–60','61–90','90+'].map((l,i)=>`<div><span class="muted small">${l} days</span><b>${UI.q(ag[i])}</b></div>`).join('')}</div></div>
   </div>
   <div class="grid2">
-   <div class="card"><div class="card-h"><h2>Details</h2></div><dl class="dl"><dt>Pack</dt><dd>${p.packSize} ${p.packUnit} per ${esc(p.sellUnit)}</dd><dt>List price</dt><dd>${UI.m2(p.price)}</dd><dt>GST</dt><dd>${p.gst}%</dd><dt>Store zone</dt><dd>${esc(p.zone)}</dd><dt>Aliases</dt><dd>${esc((p.aliases||[]).join(', '))||'None'}</dd><dt>Learned from handwriting</dt><dd>${learned.length?learned.map(e=>`<span class="chip ${E.isAuto(e)?'learn':''}" title="${e.count} fix${e.count>1?'es':''}${E.isAuto(e)?', links itself':''}">${esc(e.key)} · ${e.count}×${UI.can('orders')?`<button class="chip-x" data-act="learn-del" data-id="${e.id}" aria-label="Forget ${esc(e.key)}">${UI.icon('x')}</button>`:''}</span>`).join(' '):'None yet'}</dd></dl></div>
+   <div class="card"><div class="card-h"><h2>Details</h2></div><dl class="dl"><dt>Pack</dt><dd>${p.packSize} ${p.packUnit} per ${esc(p.sellUnit)}</dd><dt>List price</dt><dd>${UI.m2(p.price)}</dd><dt>GST</dt><dd>${p.gst}%</dd><dt>Store zone</dt><dd>${esc(p.zone)}</dd><dt>Aliases</dt><dd>${esc((p.aliases||[]).join(', '))||'None'}</dd><dt>Learned from handwriting</dt><dd>${learned.length?learned.map(e=>`<span class="chip ${E.isAuto(e)?'learn':''}" title="${e.count} fix${e.count>1?'es':''}${E.isAuto(e)?', links itself':''}">${esc(e.key)} · ${e.count}×${E.can('orders_review')?`<button class="chip-x" data-act="learn-del" data-id="${e.id}" aria-label="Forget ${esc(e.key)}">${UI.icon('x')}</button>`:''}</span>`).join(' '):'None yet'}</dd></dl></div>
    <div class="card"><div class="card-h"><h2>Recent movements</h2><a class="link" href="#movements-${sku}">All</a></div>${ledgerTable(tx,false)}</div>
   </div></div>`;
 };
@@ -109,7 +109,7 @@ V.categories=function(){
 A['cat-open']=el=>{ UI.state.cat.cat=el.dataset.c; UI.state.cat.q=''; UI.go('catalogue'); };
 
 V.priceLists=function(){
-  const disc=E.catDisc(); const custs=E.customers(); const own=UI.can('admin')||E.session().role==='Sales desk';
+  const disc=E.catDisc(); const custs=E.customers(); const own=E.can('prices_edit')&&E.can('customers_view');
   const sp=custs.map(c=>({c,n:Object.keys(E.specials(c.id)).length})).filter(x=>x.n).sort((a,b)=>b.n-a.n);
   return `<div class="page"><div class="ph"><div><h1>Price lists</h1><p class="sub">How a customer's price is chosen</p></div></div>
   <div class="card"><ol class="rule"><li><b>Special price</b> agreed with that customer for that product</li><li>Otherwise the <b>category rate</b> for the customer type, applied to the list price</li><li>Otherwise the <b>list price</b></li></ol><p class="muted small">Every channel (staff desk, handwritten upload, portal) uses this same rule. Prices are before GST, which is added per line.</p></div>
@@ -246,7 +246,7 @@ V.reservations=function(){
   const cfg=E.cfg(); const live=E.orders().filter(o=>E.LIVE.has(o.st)).sort((a,b)=>a.ts-b.ts);
   const bySku={}; live.forEach(o=>o.lines.forEach(l=>{ const r=E.resOf(o,l); if(r>0||l.short){ const x=bySku[l.sku]=bySku[l.sku]||{r:0,short:0,n:0}; x.r+=r; x.short+=l.short||0; x.n++; } }));
   return `<div class="page"><div class="ph"><div><h1>Reservations</h1><p class="sub">Stock held for confirmed orders until dispatch. Older than ${cfg.reservationHours} hours is flagged.</p></div></div>
-  <div class="card"><div class="card-h"><h2>Orders holding stock</h2><span class="chip">${live.length}</span></div><div class="tw"><table class="t"><thead><tr><th>Order</th><th>Customer</th><th>Status</th><th class="r">Lines</th><th class="r">Units reserved</th><th>Short</th><th>Held for</th><th></th></tr></thead><tbody>${live.map(o=>{const age=E.reservationAgeH(o);const units=o.lines.reduce((s,l)=>s+E.resOf(o,l),0);const sh=o.lines.filter(l=>l.short).length;return `<tr class="${age>cfg.reservationHours?'row-warn':''}"><td><a class="mono" href="#order-${o.id}">${o.id}</a></td><td>${esc(E.customer(o.cust).name)}</td><td>${UI.stChip(o.st)}</td><td class="r">${o.lines.length}</td><td class="r num">${UI.q(units)}</td><td>${sh?`<span class="chip bad">${sh} line${sh>1?'s':''}</span>`:''}</td><td>${UI.ago(o.confirmedAt||o.ts)}${age>cfg.reservationHours?' <span class="chip warn">Old</span>':''}</td><td class="r">${UI.can('orders')&&['Confirmed','Picking','Picked'].includes(o.st)?`<button class="btn sm danger-ghost" data-act="ord-cancel" data-id="${o.id}">Release</button>`:''}</td></tr>`}).join('')}</tbody></table></div></div>
+  <div class="card"><div class="card-h"><h2>Orders holding stock</h2><span class="chip">${live.length}</span></div><div class="tw"><table class="t"><thead><tr><th>Order</th><th>Customer</th><th>Status</th><th class="r">Lines</th><th class="r">Units reserved</th><th>Short</th><th>Held for</th><th></th></tr></thead><tbody>${live.map(o=>{const age=E.reservationAgeH(o);const units=o.lines.reduce((s,l)=>s+E.resOf(o,l),0);const sh=o.lines.filter(l=>l.short).length;return `<tr class="${age>cfg.reservationHours?'row-warn':''}"><td><a class="mono" href="#order-${o.id}">${o.id}</a></td><td>${esc(E.customer(o.cust).name)}</td><td>${UI.stChip(o.st)}</td><td class="r">${o.lines.length}</td><td class="r num">${UI.q(units)}</td><td>${sh?`<span class="chip bad">${sh} line${sh>1?'s':''}</span>`:''}</td><td>${UI.ago(o.confirmedAt||o.ts)}${age>cfg.reservationHours?' <span class="chip warn">Old</span>':''}</td><td class="r">${E.can('orders_cancel')&&['Confirmed','Picking','Picked'].includes(o.st)?`<button class="btn sm danger-ghost" data-act="ord-cancel" data-id="${o.id}">Release</button>`:''}</td></tr>`}).join('')}</tbody></table></div></div>
   <div class="card"><div class="card-h"><h2>Reserved by product</h2></div><div class="tw"><table class="t compact"><thead><tr><th>Product</th><th class="r">Orders</th><th class="r">Reserved</th><th class="r">Short</th><th class="r">Physical</th><th class="r">Available</th></tr></thead><tbody>${Object.entries(bySku).sort((a,b)=>b[1].short-a[1].short||b[1].r-a[1].r).map(([sku,x])=>{const b=E.bal(sku);return `<tr class="${x.short?'row-bad':''}"><td><a href="#product-${sku}">${esc(E.product(sku).name)}</a></td><td class="r">${x.n}</td><td class="r num">${UI.q(x.r)}</td><td class="r num">${x.short?UI.q(x.short):''}</td><td class="r num">${UI.q(b.P)}</td><td class="r num">${UI.q(b.A)}</td></tr>`}).join('')}</tbody></table></div></div></div>`;
 };
 
@@ -254,7 +254,7 @@ V.reservations=function(){
 const CLS=['Fast','Medium','Slow','Non-moving'];
 V.classification=function(){
   const cfg=E.cfg(); const rows=E.intelAll().rows; const cnt={}; const val={}; CLS.forEach(c=>{cnt[c]=0;val[c]=0;}); rows.forEach(r=>{cnt[r.cls]++; val[r.cls]+=r.value;});
-  return `<div class="page"><div class="ph"><div><h1>Movement classification</h1><p class="sub">By share of days with fulfilled sales over the last ${cfg.reviewDays} days. ${UI.can('admin')?'<a href="#config">Change thresholds</a>':''}</p></div><div class="ph-a"><button class="btn" data-act="cl-csv">${UI.icon('download')}Export</button></div></div>
+  return `<div class="page"><div class="ph"><div><h1>Movement classification</h1><p class="sub">By share of days with fulfilled sales over the last ${cfg.reviewDays} days. ${E.can('config')?'<a href="#config">Change thresholds</a>':''}</p></div><div class="ph-a"><button class="btn" data-act="cl-csv">${UI.icon('download')}Export</button></div></div>
   <div class="kpis">${CLS.map(c=>`<a class="kpi cls-k cls-${c==='Non-moving'?'none':c.toLowerCase()} ${UI.state.cl.c===c?'on':''}" data-act="cl-f" data-v="${c}"><span class="kpi-l">${c}</span><span class="kpi-v">${cnt[c]}</span><span class="kpi-s">${UI.money(val[c])} stock · ${c==='Fast'?'sold on '+cfg.fastPct+'%+ of days':c==='Medium'?cfg.mediumPct+'–'+cfg.fastPct+'% of days':c==='Slow'?'under '+cfg.mediumPct+'% of days':'no sales'}</span></a>`).join('')}</div>
   <div class="toolbar"><input type="search" id="cl-q" placeholder="Search products" value="${esc(UI.state.cl.q)}" data-on="cl-q" data-live>${UI.state.cl.c?`<button class="btn sm" data-act="cl-f" data-v="">Show all classes</button>`:''}</div>
   <div class="card" id="cl-list">${clTable()}</div></div>`;
@@ -305,7 +305,7 @@ A['pick-print-all']=()=>{ const list=E.orders().filter(o=>o.st==='Confirmed'||o.
 function totalQty(p,q){ const t=q*p.packSize; if(p.packUnit==='g'&&t>=1000) return UI.q(t/1000)+' kg'; if(p.packUnit==='ml'&&t>=1000) return UI.q(t/1000)+' L'; return UI.q(t)+' '+p.packUnit; }
 function sheet(o, printOnly){
   const c=E.customer(o.cust); const issues=o.st==='Picking'?E.pickCheck(o):[]; const isu={}; issues.forEach(x=>{ (isu[x.i]=isu[x.i]||[]).push(x); });
-  const edit=o.st==='Picking'&&!printOnly&&UI.can('warehouse');
+  const edit=o.st==='Picking'&&!printOnly&&E.can('warehouse_pick');
   const lines=o.lines.map((l,i)=>{ const p=E.product(l.sku); const pl=(o.pick&&o.pick.lines[i])||{}; const iss=isu[i]||[]; const bad=iss.some(x=>x.kind==='short'||x.kind==='over'||x.kind==='stock'); const shortStock=l.short>0;
     const cls=shortStock||bad?'ps-bad':pl.ok&&!iss.length?'ps-ok':pl.picked==null?'':'ps-warn';
     return `<tr class="${cls}"><td>${UI.thumb(p,printOnly?40:52)}</td><td><b>${esc(p.name)}</b><div class="hi small">${esc(p.hi)}</div></td><td class="sku">${p.sku}</td><td class="r big-n">${UI.q(l.q)}</td><td class="r">${p.packSize}</td><td>${p.packUnit}</td><td>${esc(p.sellUnit)}</td><td class="r">${totalQty(p,l.q)}</td>
@@ -345,7 +345,7 @@ V.packing=function(){
   <div class="card"><div class="card-h"><h2>Ready to pack</h2><span class="chip">${ready.length}</span></div>${ready.length?`<div class="tw"><table class="t">${ready.map(o=>`<tr><td class="mono"><a href="#order-${o.id}">${o.id}</a></td><td>${esc(E.customer(o.cust).name)}</td><td class="r">${o.lines.length} lines · ${UI.q(E.orderTotals(o).qty)} units</td><td class="r"><button class="btn sm primary" data-act="pack-open" data-id="${o.id}">${UI.icon('package')}Record packing</button></td></tr>`).join('')}</table></div>`:'<p class="muted">Nothing waiting. Orders appear here after picking is verified.</p>'}</div>
   <div class="card"><div class="card-h"><h2>Packing records</h2></div><div class="tw"><table class="t compact"><thead><tr><th>Order</th><th>Customer</th><th>Packages</th><th>Packed by</th><th>When</th><th>Status</th></tr></thead><tbody>${recent.map(o=>`<tr><td class="mono"><a href="#order-${o.id}">${o.id}</a></td><td>${esc(E.customer(o.cust).name)}</td><td>${esc(o.pack.pkgs)}</td><td>${esc(o.pack.by)}</td><td>${UI.dt(o.pack.ts)}</td><td>${UI.stChip(o.st)}</td></tr>`).join('')}</tbody></table></div></div></div>`;
 };
-A['pack-open']=el=>{ const o=E.order(el.dataset.id); const wh=E.users().filter(u=>u.role==='Warehouse');
+A['pack-open']=el=>{ const o=E.order(el.dataset.id); let wh=E.users().filter(u=>u.role!=='Owner'&&E.permsOf(u).includes('warehouse_dispatch')); if(!wh.length) wh=[E.user()];
   UI.modal('Pack '+o.id, `<form id="pkf" data-submit="pack-save" class="form-grid"><label class="f">Bags<input name="bags" type="number" min="0" value="${Math.max(1,Math.ceil(o.lines.length/4))}"></label><label class="f">Boxes<input name="boxes" type="number" min="0" value="0"></label><label class="f wide">Packed by<select name="by">${wh.map(u=>`<option>${esc(u.name)}</option>`).join('')}</select></label><label class="f wide">Note<input name="note" placeholder="Optional, for example: oil tins packed separately"></label><input type="hidden" name="id" value="${o.id}"></form>`, `<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="pkf">Packing complete</button>`); };
 A['pack-save']=f=>{ const d=UI.formData(f); const parts=[]; if(+d.bags) parts.push(d.bags+' bag'+(+d.bags>1?'s':'')); if(+d.boxes) parts.push(d.boxes+' box'+(+d.boxes>1?'es':'')); if(!parts.length) throw new Error('Enter at least one bag or box'); E.pack(d.id,{pkgs:parts.join(', '),by:d.by,note:d.note}); UI.closeModal(); UI.toast(d.id+' packed','ok'); UI.rerender(); };
 V.dispatch=function(){
@@ -418,17 +418,76 @@ V.future=function(p,key){
 };
 
 /* =================== ADMINISTRATION =================== */
+/* Permission ticks grouped by area. Used by the Users and Roles screens, in the demo and when signed in. */
+UI.permGrid = function(checked, opt){
+  opt=opt||{}; const on=new Set(checked||[]); const groups=[];
+  E.PERMS.forEach(p=>{ let g=groups.find(x=>x.g===p.g); if(!g){ g={g:p.g,items:[]}; groups.push(g); } g.items.push(p); });
+  return `<div class="perm-grid">${groups.map(g=>`<fieldset class="perm-g"><legend>${esc(g.g)}</legend>${g.items.map(p=>`<label class="tick"><input type="checkbox" name="perm" value="${p.k}" ${on.has(p.k)?'checked':''} ${opt.disabled?'disabled':''}>${esc(p.l)}</label>`).join('')}</fieldset>`).join('')}</div>`;
+};
+UI.permsFromForm = f=>[...f.querySelectorAll('input[name=perm]:checked')].map(x=>x.value);
+/* The "who can do what" part of an add-or-change-user form: role, then the role's list or their own. */
+UI.userPermFields = function(role, perms){
+  const names=E.roleNames(); const own=Array.isArray(perms);
+  return `<label class="f wide">Role<select name="role" data-on="uf-role">${names.map(r=>`<option ${r===role?'selected':''}>${esc(r)}</option>`).join('')}</select></label>
+  <div class="wide" id="uf-perms">${UI.userPermBody(role, own, own?perms:E.rolePerms(role))}</div>`;
+};
+UI.userPermBody = function(role, own, perms){
+  if(role==='Owner') return `<p class="small muted">An owner can do everything, including adding people and setting what each person can do.</p>`;
+  return `<label class="tick"><input type="radio" name="pmode" value="role" data-on="uf-mode" ${own?'':'checked'}>Use the ${esc(role)} role's permissions</label><br>
+  <label class="tick"><input type="radio" name="pmode" value="own" data-on="uf-mode" ${own?'checked':''}>Choose permissions for this person</label>
+  <div class="perm-wrap ${own?'':'is-off'}">${UI.permGrid(perms, {disabled:!own})}</div>`;
+};
+UI.on['uf-role'] = el=>{ const f=el.form; const own=f.querySelector('input[name=pmode][value=own]'); const keep=own&&own.checked; const box=f.querySelector('#uf-perms'); box.innerHTML=UI.userPermBody(el.value, keep, keep?UI.permsFromForm(f):E.rolePerms(el.value)); };
+UI.on['uf-mode'] = el=>{ const f=el.form; const role=f.querySelector('select[name=role]').value; const own=el.value==='own'; f.querySelector('#uf-perms').innerHTML=UI.userPermBody(role, own, own?UI.permsFromForm(f).length?UI.permsFromForm(f):E.rolePerms(role):E.rolePerms(role)); };
+UI.permsChosen = f=>{ const role=f.querySelector('select[name=role]').value; const m=f.querySelector('input[name=pmode]:checked'); return role!=='Owner' && m && m.value==='own' ? UI.permsFromForm(f) : null; };
+const permSummary = u=>u.role==='Owner' ? 'Everything' : Array.isArray(u.perms) ? `Own list · ${E.cleanPerms(u.perms).length} of ${E.ALL_PERMS.length}` : `Role's list · ${E.rolePerms(u.role).length} of ${E.ALL_PERMS.length}`;
+UI.permSummary = permSummary;
+
 V.users=function(){
-  return `<div class="page"><div class="ph"><div><h1>Users</h1><p class="sub">Demo users. Use “Viewing as” at the top to see each role.</p></div><div class="ph-a"><button class="btn primary" data-act="user-add">${UI.icon('plus')}Add user</button></div></div>
-  <div class="card"><table class="t"><thead><tr><th>Name</th><th>Role</th><th>Can use</th></tr></thead><tbody>${E.users().map(u=>`<tr><td><b>${esc(u.name)}</b></td><td>${esc(u.role)}</td><td class="small muted">${esc(E.ROLES[u.role].desc)}</td></tr>`).join('')}</tbody></table></div></div>`;
+  const owner=E.isOwner();
+  return `<div class="page"><div class="ph"><div><h1>Users</h1><p class="sub">Demo users. The owner adds people and sets what each one can do. Use “Viewing as” at the top to try each one.</p></div>${owner?`<div class="ph-a"><a class="btn" href="#roles">${UI.icon('users')}Roles</a><button class="btn primary" data-act="user-add">${UI.icon('plus')}Add user</button></div>`:''}</div>
+  <div class="card"><div class="tw"><table class="t"><thead><tr><th>Name</th><th>Role</th><th>Permissions</th>${owner?'<th></th>':''}</tr></thead><tbody>${E.users().map(u=>`<tr><td><b>${esc(u.name)}</b></td><td>${esc(u.role)}</td><td class="small">${esc(permSummary(u))}</td>${owner?`<td class="r nowrap"><button class="btn sm" data-act="user-edit" data-id="${esc(u.id)}">Change</button></td>`:''}</tr>`).join('')}</tbody></table></div></div></div>`;
 };
-A['user-add']=()=>UI.modal('Add user', `<form id="uf" data-submit="user-save" class="form-grid"><label class="f wide">Name<input name="name" required></label><label class="f wide">Role<select name="role">${Object.keys(E.ROLES).filter(r=>r!=='Customer portal').map(r=>`<option>${esc(r)}</option>`).join('')}</select></label></form>`, `<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="uf">Add user</button>`);
-A['user-save']=f=>{ const d=UI.formData(f); E.users().push({id:'U'+(E.users().length+1+Date.now()%1000),name:d.name,role:d.role}); E.log('Added user',d.name+' · '+d.role); UI.closeModal(); UI.rerender(); };
+function userForm(u){
+  u=u||{role:'Sales desk'};
+  return `<form id="uf" data-submit="user-save" class="form-grid">${u.id?`<input type="hidden" name="id" value="${esc(u.id)}">`:''}<label class="f wide">Name<input name="name" required value="${esc(u.name||'')}"></label>${UI.userPermFields(u.role, u.perms)}</form>`;
+}
+A['user-add']=()=>UI.modal('Add user', userForm(), `<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="uf">Add user</button>`);
+A['user-edit']=el=>{ const u=E.users().find(x=>x.id===el.dataset.id); if(!u) return;
+  UI.modal('Change '+u.name, userForm(u), `${u.id!==E.session().user?`<button class="btn danger-ghost" data-act="user-remove" data-id="${esc(u.id)}">Remove</button>`:''}<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="uf">Save</button>`); };
+A['user-save']=f=>{ const d=UI.formData(f); E.saveUser({id:d.id||undefined, name:d.name, role:d.role, perms:UI.permsChosen(f)}); UI.closeModal(); UI.toast('Saved','ok'); UI.render(true); };
+A['user-remove']=el=>{ const u=E.users().find(x=>x.id===el.dataset.id); if(!u) return;
+  UI.modal('Remove '+u.name+'?', `<p>${esc(u.name)} will no longer appear as a user. Orders and history they made stay.</p>`, `<button class="btn" data-act="close-modal">Keep</button><button class="btn danger" data-act="user-remove-go" data-id="${esc(u.id)}">Remove</button>`); };
+A['user-remove-go']=el=>{ E.removeUser(el.dataset.id); UI.closeModal(); UI.toast('Removed','ok'); UI.render(true); };
+
+V.noAccess=function(){
+  return `<div class="page narrow"><div class="empty"><h2>Nothing to open yet</h2><p>Your account doesn't have any permissions in this business yet. The owner can give you some under Administration &gt; Users.</p></div></div>`;
+};
 V.roles=function(){
-  const areas=[['dashboard','Dashboard'],['orders','Orders and review'],['products','Products and prices'],['customers','Customers'],['inventory','Inventory changes'],['intel','Inventory intelligence'],['warehouse','Warehouse'],['reports','Reports'],['admin','Administration'],['portal','Own account in portal']];
-  const has=(r,a)=>{ const x=E.ROLES[r].areas; if(x.includes('*')) return a!=='portal'; if(a==='inventory'&&x.includes('inventory-view')) return 'view'; return x.includes(a); };
-  return `<div class="page"><div class="ph"><div><h1>Roles</h1><p class="sub">What each role can see and do</p></div></div><div class="card"><div class="tw"><table class="t"><thead><tr><th>Area</th>${Object.keys(E.ROLES).map(r=>`<th class="c">${esc(r)}</th>`).join('')}</tr></thead><tbody>${areas.map(([a,l])=>`<tr><td>${esc(l)}</td>${Object.keys(E.ROLES).map(r=>{const h=has(r,a);return `<td class="c">${h==='view'?'<span class="chip">View</span>':h?UI.icon('check','ok-t'):''}</td>`}).join('')}</tr>`).join('')}</tbody></table></div></div></div>`;
+  const owner=E.isOwner(); const defs=E.roles(); const names=Object.keys(defs);
+  const groups=[]; E.PERMS.forEach(p=>{ let g=groups.find(x=>x.g===p.g); if(!g){ g={g:p.g,items:[]}; groups.push(g); } g.items.push(p); });
+  const used=n=>E.users().filter(u=>u.role===n).length;
+  return `<div class="page"><div class="ph"><div><h1>Roles</h1><p class="sub">What each role can do. ${owner?'Change a role to change it for everyone who has it. You can also give one person their own list under Users.':'Only the owner can change roles.'}</p></div>${owner?`<div class="ph-a"><button class="btn primary" data-act="role-add">${UI.icon('plus')}Add role</button></div>`:''}</div>
+  <div class="card"><div class="tw"><table class="t perm-t"><thead><tr><th>Permission</th><th class="c">Owner</th>${names.map(n=>`<th class="c">${esc(n)}${owner?`<br><button class="btn sm" data-act="role-edit" data-role="${esc(n)}">Change</button>`:''}</th>`).join('')}</tr></thead>
+  <tbody>${groups.map(g=>`<tr class="perm-gh"><td colspan="${names.length+2}"><b>${esc(g.g)}</b></td></tr>`+g.items.map(p=>`<tr><td>${esc(p.l)}</td><td class="c">${UI.icon('check','ok-t')}</td>${names.map(n=>`<td class="c">${defs[n].perms.includes(p.k)?UI.icon('check','ok-t'):''}</td>`).join('')}</tr>`).join('')).join('')}
+  <tr class="perm-gh"><td colspan="${names.length+2}"><b>Administration</b></td></tr><tr><td>Add people and set what each person can do</td><td class="c">${UI.icon('check','ok-t')}</td>${names.map(()=>'<td></td>').join('')}</tr>
+  <tr><td class="muted small">People with this role</td><td class="c small">${used('Owner')}</td>${names.map(n=>`<td class="c small">${used(n)}${defs[n].builtin?'':' · custom'}</td>`).join('')}</tr></tbody></table></div></div>
+  <p class="small muted">The customer portal is separate: a customer only sees their own account, prices and orders.</p></div>`;
 };
+function roleForm(name){
+  const r=name?E.roles()[name]:{desc:'',perms:[]};
+  return `<form id="rf" data-submit="role-save" class="form-grid">${name?`<input type="hidden" name="old" value="${esc(name)}">`:''}
+   <label class="f">Name<input name="name" required maxlength="40" value="${esc(name||'')}" ${name?'readonly':''}></label>
+   <label class="f">Description<input name="desc" value="${esc(r.desc||'')}"></label>
+   <div class="wide">${UI.permGrid(r.perms)}</div></form>`;
+}
+A['role-add']=()=>UI.modal('Add role', roleForm(), `<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="rf">Add role</button>`);
+A['role-edit']=el=>{ const n=el.dataset.role; const r=E.roles()[n]; if(!r) return;
+  const extra = r.builtin ? `<button class="btn" data-act="role-reset" data-role="${esc(n)}">Back to the standard list</button>` : `<button class="btn danger-ghost" data-act="role-del" data-role="${esc(n)}">Remove role</button>`;
+  UI.modal('Change '+n, roleForm(n), `${extra}<button class="btn" data-act="close-modal">Cancel</button><button class="btn primary" type="submit" form="rf">Save</button>`); };
+A['role-save']=f=>{ const d=UI.formData(f); if(!d.old && E.roles()[d.name.trim()]) throw new Error('There is already a role called '+d.name.trim()); E.saveRole(d.old||d.name, UI.permsFromForm(f), d.desc); UI.closeModal(); UI.toast('Saved','ok'); UI.render(true); };
+A['role-reset']=el=>{ E.resetRole(el.dataset.role); UI.closeModal(); UI.toast('Back to the standard list','ok'); UI.render(true); };
+A['role-del']=el=>{ E.deleteRole(el.dataset.role); UI.closeModal(); UI.toast('Removed','ok'); UI.render(true); };
 V.config=function(){
   const c=E.cfg(); const key=UI.aiKey();
   const num=(k,l,h,step)=>`<label class="f">${l}<input type="number" step="${step||1}" name="${k}" value="${c[k]}">${h?`<span class="hint">${h}</span>`:''}</label>`;
@@ -468,9 +527,9 @@ V.learning=function(){
   const nAuto=all.filter(e=>status(e)==='auto').length, used=all.reduce((t,e)=>t+e.uses,0);
   const st_=e=>{ const k=status(e); const need=E.learnAutoAt()-(e.count-2*e.rejects);
     return k==='auto'?`<span class="chip learn">${UI.icon('sparkles')}${e.kind==='replace'?'Swaps when out of stock':'Links itself'}</span>`:k==='learning'?`<span class="chip muted">Learning · ${need} more fix${need>1?'es':''}</span>`:k==='paused'?'<span class="chip warn">Product inactive</span>':'<span class="chip bad">Overruled</span>'; };
-  const canEdit=UI.can('orders')===true;
+  const canEdit=E.can('orders_review');
   return `<div class="page"><div class="ph"><div><h1>Handwriting learning</h1><p class="sub">Writing that reviewers fixed, and the product it now points to</p></div></div>
-   ${cfg.learnOn===false?`<div class="note warn">${UI.icon('alert')}<span>Learning is switched off, so nothing here is used. ${UI.can('admin')?'<a href="#config">Turn it on in Configuration</a>.':''}</span></div>`:''}
+   ${cfg.learnOn===false?`<div class="note warn">${UI.icon('alert')}<span>Learning is switched off, so nothing here is used. ${E.can('config')?'<a href="#config">Turn it on in Configuration</a>.':''}</span></div>`:''}
    <div class="kpis">${UI.kpi('Learned writings', all.length)}${UI.kpi('Link themselves', nAuto, 'after '+E.learnAutoAt()+' matching fix'+(E.learnAutoAt()>1?'es':''))}${UI.kpi('Lines linked automatically', used)}</div>
    <div class="card"><p class="small">When someone changes a line in review, the written text is remembered against the product they chose. Writing that is the same, or at least ${cfg.learnSimilar}% similar, is then linked to that product before review once it has been fixed the same way ${E.learnAutoAt()} time${E.learnAutoAt()>1?'s':''}. If a reviewer later changes a learned link, it counts against it. Mark a change as a replacement and the engine learns the usual substitute instead: after the same number of swaps, it sends that product whenever the written one is short of stock.</p></div>
    <div class="toolbar"><input type="search" placeholder="Search writing or product" value="${esc(S.q)}" data-on="lr-q" id="lr-q"><select data-on="lr-f" aria-label="Status"><option value="">All</option><option value="auto" ${S.f==='auto'?'selected':''}>Links itself</option><option value="learning" ${S.f==='learning'?'selected':''}>Still learning</option><option value="rejected" ${S.f==='rejected'?'selected':''}>Overruled</option><option value="paused" ${S.f==='paused'?'selected':''}>Product inactive</option></select></div>

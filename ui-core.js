@@ -130,7 +130,8 @@ UI.modal = function(title, body, actions){
   const m=document.createElement('div'); m.className='modal-wrap'; m.id='modal';
   m.innerHTML=`<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-h"><h3>${esc(title)}</h3><button class="icon-btn" data-act="close-modal" aria-label="Close">${UI.icon('x')}</button></div><div class="modal-b">${body}</div><div class="modal-f">${actions||''}</div></div>`;
   document.body.appendChild(m);
-  const f=m.querySelector('input,select,textarea'); if(f) setTimeout(()=>f.focus(),30);
+  gate(m);
+  const f=m.querySelector('input:not([disabled]),select:not([disabled]),textarea:not([disabled])'); if(f) setTimeout(()=>f.focus(),30);
 };
 UI.closeModal = ()=>{ const m=document.getElementById('modal'); if(m) m.remove(); };
 UI.A['close-modal'] = UI.closeModal;
@@ -161,17 +162,82 @@ const NAV = [
   {g:'Administration', icon:'admin', area:'admin', items:[['users','Users'],['roles','Roles'],['config','Configuration'],['audit','Audit logs']]}
 ];
 const PORTAL_NAV = [{g:'My account', icon:'shop', area:'portal', items:[['shop','Shop'],['cart','Cart'],['portal-upload','Upload a handwritten order'],['my-orders','My orders']]}];
+/* Who sees what. A route or menu item opens for anyone with at least one of its permissions.
+   The owner has every permission; only owners see Users and Roles. */
+const AREA_PERMS = {
+  dashboard:['dashboard'], orders:['orders_create','orders_review','orders_approve'], products:['products_edit'],
+  customers:['customers_edit'], intel:['intel'], reports:['reports'], warehouse:['warehouse_pick','warehouse_dispatch'],
+  admin:['owner'], future:['dashboard']
+};
 function can(area){
-  const r=E.ROLES[E.session().role]; if(!r) return false;
-  if(r.areas.includes('*')) return area!=='portal';
-  if(area==='future') return E.session().role!=='Warehouse';
-  if(area==='inventory' && r.areas.includes('inventory-view')) return 'view';
-  return r.areas.includes(area);
+  if(area==='portal') return E.isPortal();
+  if(E.isPortal()) return false;
+  if(area==='inventory') return E.can('inventory_adjust') ? true : E.can('inventory_view') ? 'view' : false;
+  const ks = AREA_PERMS[area] || [area];
+  return E.can(...ks);
 }
+const ROUTE_PERMS = {
+  'dashboard':['dashboard'],
+  'orders':['orders_view','orders_create','orders_review','orders_approve'], 'order':['orders_view','orders_create','orders_review','orders_approve'],
+  'order-new':['orders_create'], 'order-edit':['orders_create','orders_review','orders_approve'], 'upload':['orders_create'],
+  'review':['orders_review','orders_approve'], 'learning':['orders_review'],
+  'catalogue':['products_view','products_edit','prices_edit'], 'product':['products_view','products_edit','prices_edit'], 'product-new':['products_edit'],
+  'categories':['products_view','products_edit','prices_edit'], 'price-lists':['products_view','prices_edit'],
+  'customers':['customers_view','customers_edit'], 'customer':['customers_view','customers_edit'], 'customer-new':['customers_edit'], 'customer-pricing':['customers_view'],
+  'stock':['inventory_view','inventory_adjust'], 'movements':['inventory_view','inventory_adjust'], 'reservations':['inventory_view','inventory_adjust'], 'adjustments':['inventory_view','inventory_adjust'],
+  'classification':['intel'], 'ageing':['intel'], 'replenishment':['intel'],
+  'picking':['warehouse_pick'], 'pick':['warehouse_pick'], 'verification':['warehouse_pick'], 'packing':['warehouse_dispatch'], 'dispatch':['warehouse_dispatch'],
+  'report-sales':['reports'], 'report-orders':['reports'], 'report-inventory':['reports'], 'report-customers':['reports'],
+  'marketing':['dashboard'], 'integrations':['dashboard'],
+  'users':['owner'], 'roles':['owner'], 'config':['config'], 'audit':['audit'], 'org':['org'], 'import':['import']
+};
+UI.ROUTE_PERMS = ROUTE_PERMS;
+function canRoute(key){
+  if(['shop','cart','portal-upload','my-orders','my-order'].includes(key)) return E.isPortal();
+  if(E.isPortal()) return false;
+  if(key==='no-access') return true;
+  const ks = ROUTE_PERMS[key]; return ks ? E.can(...ks) : E.isOwner();
+}
+UI.canRoute = canRoute;
+/* Buttons, forms and fields that need a permission. Hidden or switched off on screen, refused if clicked,
+   and checked again in the engine and, when signed in, in the database. */
+const ORD_EDIT=['orders_create','orders_review','orders_approve'], REVIEW=['orders_review','orders_approve'];
+const ACT_PERMS = {
+  'prod-edit':['products_edit','prices_edit'], 'prod-save':['products_edit','prices_edit'],
+  'cust-edit':['customers_edit'], 'cust-save':['customers_edit'], 'cust-order':['orders_create'],
+  'adj-pick':['inventory_adjust'], 'adj-save':['inventory_adjust'], 'rcv-save':['inventory_adjust'],
+  'cfg-save':['config'], 'key-save':['config'], 'key-clear':['config'],
+  'ord-cancel':['orders_cancel'], 'ord-cancel-go':['orders_cancel'], 'ord-confirm':['orders_approve'], 'ord-deliver':['warehouse_dispatch','orders_approve'],
+  'pick-start':['warehouse_pick'], 'pk-done':['warehouse_pick'], 'pk-fill':['warehouse_pick'], 'pk-short':['warehouse_pick'], 'pp-pick':['warehouse_pick'],
+  'pack-open':['warehouse_dispatch'], 'pack-save':['warehouse_dispatch'], 'disp-open':['warehouse_dispatch'], 'disp-save':['warehouse_dispatch'],
+  'learn-del':['orders_review'], 'learn-ok':['orders_review'],
+  'rv-add':REVIEW, 'rv-del':REVIEW, 'rv-hint':REVIEW, 'rv-save':REVIEW, 'rv-sub':REVIEW,
+  'ed-add':ORD_EDIT, 'ed-cust':ORD_EDIT, 'ed-cust-clear':ORD_EDIT, 'ed-del':ORD_EDIT, 'ed-q-dec':ORD_EDIT, 'ed-q-inc':ORD_EDIT, 'ed-save':ORD_EDIT, 'ed-price-reset':ORD_EDIT,
+  'ed-price':['orders_price'], 'ed-price-set':['orders_price'],
+  'up-read':['orders_create'], 'up-sample':['orders_create'], 'up-text':['orders_create'],
+  'csv-import':['import'], 'csv-check':['import'], 'csv-go':['import'], 'imp-open':['import'], 'imp-check':['import'], 'imp-go':['import'],
+  'cat-csv':['export'], 'cl-csv':['export'], 'orders-csv':['export'], 'r-csv':['export'], 'rp-csv':['export'], 'stock-csv':['export'], 'cloud-download':['export'],
+  'cloud-xlsx-open':['owner'], 'user-add':['owner'], 'user-save':['owner'], 'user-edit':['owner'], 'user-remove':['owner'], 'user-remove-go':['owner'],
+  'role-add':['owner'], 'role-save':['owner'], 'role-edit':['owner'], 'role-reset':['owner'], 'role-del':['owner'],
+  'acct-add':['owner'], 'acct-edit':['owner'], 'acct-save':['owner'], 'acct-update':['owner'], 'acct-remove':['owner']
+};
+const ON_PERMS = { 'disc':['prices_edit'], 'cp-set':['prices_edit'], 'ed-q':ORD_EDIT, 'ed-qty':ORD_EDIT, 'ed-note':ORD_EDIT, 'ed-cust-q':ORD_EDIT, 'rv-ok':REVIEW, 'rv-sku':REVIEW, 'rv-why':REVIEW, 'rv-q':REVIEW, 'pk-ok':['warehouse_pick'], 'pk-q':['warehouse_pick'] };
+UI.ACT_PERMS = ACT_PERMS; UI.ON_PERMS = ON_PERMS;
+function allowed(map, name){ if(E.isPortal()) return true; const ks=map[name]; return !ks || E.can(...ks); }
+UI.allowedAct = name=>allowed(ACT_PERMS, name);
+/* Hide what this person can't use. Runs after every page and every pop-up is drawn. */
+function gate(root){
+  if(!root || E.isPortal()) return;
+  root.querySelectorAll('[data-act]').forEach(el=>{ if(!allowed(ACT_PERMS, el.dataset.act)) el.remove(); });
+  root.querySelectorAll('form[data-submit]').forEach(f=>{ if(!allowed(ACT_PERMS, f.dataset.submit)){ f.querySelectorAll('input,select,textarea,button').forEach(x=>x.disabled=true); const b=f.id && root.querySelector(`button[form="${f.id}"]`); if(b) b.remove(); } });
+  root.querySelectorAll('[data-on]').forEach(el=>{ if(!allowed(ON_PERMS, el.dataset.on)) el.disabled=true; });
+  root.querySelectorAll('a[href^="#"]').forEach(a=>{ const r=resolve(decodeURIComponent(a.getAttribute('href').slice(1))); if(r && !canRoute(r.key) && a.classList.contains('btn')) a.remove(); });
+}
+UI.gate = gate;
 UI.can = can;
 function navHtml(cur){
   const role=E.session().role;
-  const groups = role==='Customer portal' ? PORTAL_NAV : NAV.filter(g=>can(g.area));
+  const groups = (role==='Customer portal' ? PORTAL_NAV : NAV).map(g=>Object.assign({}, g, {items:g.items.filter(([h])=>canRoute(h))})).filter(g=>g.items.length);
   const review = E.orders().filter(o=>o.st==='Draft'&&o.ch==='handwritten' || o.st==='Pending approval').length;
   const pick = E.orders().filter(o=>o.st==='Confirmed'||o.st==='Picking').length;
   const cartN = (UI.state.cart||[]).length;
@@ -193,23 +259,27 @@ const ROUTES = [ // [prefix, view, area]
   ['report-sales','reportSales','reports'],['report-orders','reportOrders','reports'],['report-inventory','reportInventory','reports'],['report-customers','reportCustomers','reports'],
   ['marketing','future','future'],['integrations','future','future'],
   ['users','users','admin'],['roles','roles','admin'],['config','config','admin'],['audit','audit','admin'],
+  ['no-access','noAccess','none'],
   ['shop','shop','portal'],['cart','cart','portal'],['portal-upload','upload','portal'],['my-orders','myOrders','portal'],['my-order','order','portal']
 ];
 function resolve(hash){
+  if(hash==='no-access') return {view:'noAccess', param:'', area:'none', key:'no-access'};
   const sorted = ROUTES.slice().sort((a,b)=>b[0].length-a[0].length);
   for(const [p,v,area] of sorted){ if(hash===p) return {view:v, param:'', area, key:p}; if(hash.startsWith(p+'-')) return {view:v, param:hash.slice(p.length+1), area, key:p}; }
   return null;
 }
-function home(){ const r=E.session().role; return r==='Customer portal'?'shop':r==='Warehouse'?'picking':'dashboard'; }
+function home(){
+  if(E.isPortal()) return 'shop';
+  const first = ['dashboard','orders','review','picking','packing','dispatch','catalogue','stock','customers','report-sales','config','audit'].find(canRoute);
+  return first || 'no-access';
+}
 
 let lastHash='';
 function render(keepScroll){
   let hash = decodeURIComponent(location.hash.slice(1));
   let r = resolve(hash);
   if(hash!==lastHash && keepScroll!==true) UI.closeModal();
-  const role=E.session().role;
-  if(!r || (r.area==='portal' ? role!=='Customer portal' : !can(r.area) && !(r.area==='inventory'))){ hash=home(); r=resolve(hash); if(location.hash!=='#'+hash){ history.replaceState(null,'','#'+hash); } }
-  if(r.area==='inventory' && !can('inventory')){ hash=home(); r=resolve(hash); history.replaceState(null,'','#'+hash); }
+  if(!r || !canRoute(r.key)){ hash=home(); r=resolve(hash); if(location.hash!=='#'+hash){ history.replaceState(null,'','#'+hash); } }
   document.getElementById('nav').innerHTML = navHtml(hash);
   document.getElementById('who').innerHTML = UI.whoHtml ? UI.whoHtml() : whoHtml();
   const main=document.getElementById('main');
@@ -218,6 +288,7 @@ function render(keepScroll){
   try{ html = UI.V[r.view](r.param, r.key); }catch(e){ console.error(e); html=`<div class="page"><div class="empty"><h2>Something went wrong</h2><p>${esc(e.message)}</p></div></div>`; }
   main.innerHTML = (E.isStale()?`<div class="stale">${UI.icon('alert')} This demo's data was made on ${esc(E.anchor())}. <button class="link" data-act="reset-data">Refresh demo data</button></div>`:'') + html;
   if(UI.after){ const f=UI.after; UI.after=null; try{ f(); }catch(e){ console.error(e); } }
+  gate(main);
   document.body.classList.remove('nav-open');
   if(keepScroll===true || hash===lastHash) window.scrollTo(0,y); else window.scrollTo(0,0);
   lastHash=hash;
@@ -228,7 +299,7 @@ UI.home = home;
 
 function whoHtml(){
   const s=E.session();
-  const opts = Object.keys(E.ROLES).map(r=>`<option value="${esc(r)}" ${s.role===r?'selected':''}>${esc(r)}</option>`).join('');
+  const opts = E.roleNames().concat(['Customer portal']).map(r=>`<option value="${esc(r)}" ${s.role===r?'selected':''}>${esc(r)}</option>`).join('');
   let extra='';
   if(s.role==='Customer portal'){
     extra = `<select data-on="portal-cust" aria-label="Customer">${E.customers().filter(c=>c.id!=='C000').map(c=>`<option value="${c.id}" ${c.id===s.cust?'selected':''}>${esc(c.name)}</option>`).join('')}</select>`;
@@ -242,7 +313,7 @@ UI.on = {};
 UI.stateInit = [];
 UI.on.role = function(el){
   if(E.isLive()) return; // signed-in accounts keep the role they were given
-  const role=el.value; const u=E.users().find(x=>x.role===role);
+  const role=el.value; const u=E.users().find(x=>x.role===role) || (role!=='Customer portal' && {id:E.session().user});
   E.setSession({role, user: u?u.id:E.session().user});
   E.log('Switched view', role);
   location.hash = home(); render();
@@ -262,6 +333,7 @@ document.addEventListener('click', e=>{
   const a=e.target.closest('[data-act]'); if(!a) return;
   const f=UI.A[a.dataset.act]; if(!f) return;
   if(a.tagName==='A' || a.tagName==='BUTTON') e.preventDefault();
+  if(!allowed(ACT_PERMS, a.dataset.act)){ UI.err(new Error('You don\'t have permission to do that. The owner can change this under Administration > Users.')); return; }
   try{ f(a,e); }catch(err){ UI.err(err); }
 });
 function onField(e){
@@ -270,11 +342,12 @@ function onField(e){
   const live = el.dataset.live!=null;
   if(e.type==='input'){ if(!(texty && live)) return; }
   else if(texty && live) return;
+  if(!allowed(ON_PERMS, el.dataset.on)) return;
   const f=UI.on[el.dataset.on]; if(f){ try{ f(el,e); }catch(err){ UI.err(err); } }
 }
 document.addEventListener('input', onField);
 document.addEventListener('change', onField);
-document.addEventListener('submit', e=>{ const f=e.target.closest('form[data-submit]'); if(!f) return; e.preventDefault(); const h=UI.A[f.dataset.submit]; if(h){ try{ h(f,e); }catch(err){ UI.err(err); } } });
+document.addEventListener('submit', e=>{ const f=e.target.closest('form[data-submit]'); if(!f) return; e.preventDefault(); if(!allowed(ACT_PERMS, f.dataset.submit)){ UI.err(new Error('You don\'t have permission to do that.')); return; } const h=UI.A[f.dataset.submit]; if(h){ try{ h(f,e); }catch(err){ UI.err(err); } } });
 document.addEventListener('keydown', e=>{ if(e.key==='Escape') UI.closeModal(); });
 UI.formData = f=>Object.fromEntries(new FormData(f).entries());
 

@@ -1,6 +1,6 @@
 /* LoopShift Commerce: turns the app's data into database rows and back.
    Each row is [kind, id, data]. Kinds: product, customer, order, movement, special, learning,
-   audit, setting. Saving only sends the rows that changed since the last save.
+   audit, setting (cfg, roles, org, counters). Saving only sends the rows that changed since the last save.
    Photos of handwritten notes are not stored. */
 (function(root){
 'use strict';
@@ -19,6 +19,8 @@ function fromState(st){
   const seen = {};
   (st.audit||[]).slice().reverse().forEach(a=>{ const k=pad(a.ts||0, 14); seen[k]=(seen[k]||0)+1; add('audit', k+'-'+seen[k], a); });
   add('setting', 'cfg', Object.assign({}, st.cfg||{}));
+  add('setting', 'roles', Object.assign({}, st.roles||{}));
+  if(st.org) add('setting', 'org', Object.assign({}, st.org));
   add('setting', 'counters', {nextOrderNumber:st.seq, nextReceiptNumber:st.grn, nextAdjustmentNumber:st.adj, startedAt:st.t0, aliases:st.aliases||{}});
   return rows;
 }
@@ -38,6 +40,8 @@ function toState(rows){
   st.audit = list('audit').reverse();
   const set = {}; (by.setting||[]).forEach(([id,d])=>set[id]=d);
   st.cfg = set.cfg||{};
+  st.roles = set.roles||{};
+  if(set.org) st.org = set.org;
   const k = set.counters||{};
   st.seq = +k.nextOrderNumber||null; st.grn = +k.nextReceiptNumber||null; st.adj = +k.nextAdjustmentNumber||null; st.t0 = +k.startedAt||null; st.aliases = k.aliases||{};
   const maxNum = (arr, re)=>arr.reduce((m,x)=>{ const r=re.exec(x||''); return r?Math.max(m,+r[1]+1):m; }, 0);
