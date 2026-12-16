@@ -406,3 +406,6 @@ tr.ps-msg td{padding-top:0;border-top:0}
 .pb-row.price{margin-top:0}
 .strike{text-decoration:line-through;color:var(--color-text-muted,#6b7280)}
 .pb-save{color:var(--color-success,#0f8a5f);font-weight:600}
+.chip.disc{background:var(--color-success-soft);color:var(--color-success)}
+.disc-sum{display:flex;gap:8px;align-items:flex-start;margin:12px 0 0;padding:10px 12px;border-radius:var(--radius-md,8px);background:var(--color-success-soft);color:var(--color-text);font-size:var(--text-sm)}
+.disc-sum.up{background:var(--color-warning-soft,#FFF7E6)}

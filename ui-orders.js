@@ -135,12 +135,13 @@ V.order = function(id, key){
   ${o.st==='Pending approval'&&portal?`<div class="note info">${UI.icon('lock')}<span>The team will check and confirm this order.</span></div>`:''}
   <div class="grid-od">
   <div class="card"><div class="card-h"><h2>Items</h2><span class="muted">${T.lines} lines · ${UI.q(T.qty)} units</span></div>
-   <div class="tw"><table class="t"><thead><tr><th></th><th>Product</th>${hasAi?'<th>Written as</th>':''}<th class="r">Qty</th>${E.LIVE.has(o.st)&&!portal?'<th class="r">Reserved</th>':''}${shipCols?'<th class="r">Shipped</th>':''}<th class="r">Price</th><th class="r">GST</th><th class="r">Amount</th></tr></thead><tbody>
+   <div class="tw"><table class="t"><thead><tr><th></th><th>Product</th>${hasAi?'<th>Written as</th>':''}<th class="r">Qty</th>${E.LIVE.has(o.st)&&!portal?'<th class="r">Reserved</th>':''}${shipCols?'<th class="r">Shipped</th>':''}<th class="r">List</th><th class="r">Price</th><th class="r">Discount</th><th class="r">GST</th><th class="r">Amount</th></tr></thead><tbody>
    ${o.lines.map(l=>{const p=E.product(l.sku)||{name:l.sku};const q=E.shipQty(o,l);return `<tr class="${l.short&&E.LIVE.has(o.st)?'row-bad':''}"><td>${UI.thumb(p,34)}</td><td>${portal?esc(p.name):`<a href="#product-${l.sku}">${esc(p.name)}</a>`}<div class="muted small"><span class="sku">${l.sku}</span> · ${esc(p.sellUnit||'')}${!portal&&l.src?' · '+esc(l.src):''}</div></td>
      ${hasAi?`<td>${l.raw?`<span class="hand">${esc(l.raw)}</span>`:''}${l.conf!=null?'<br>'+UI.confChip(l.conf):''}</td>`:''}
      <td class="r num">${UI.q(l.q)}</td>${E.LIVE.has(o.st)&&!portal?`<td class="r num">${UI.q(E.resOf(o,l))}${l.short?` <span class="chip bad">−${UI.q(l.short)}</span>`:''}</td>`:''}${shipCols?`<td class="r num ${l.ship!=null&&l.ship<l.q?'bad-t':''}">${UI.q(q)}</td>`:''}
-     <td class="r num">${UI.m2(l.price)}</td><td class="r">${l.gst}%</td><td class="r num">${UI.m2(q*l.price)}</td></tr>`}).join('')}
+     <td class="r num muted">${p.price!=null?UI.m2(p.price):'—'}</td><td class="r num">${UI.m2(l.price)}</td><td class="r">${discChip(p.price,l.price)}</td><td class="r">${l.gst}%</td><td class="r num">${UI.m2(q*l.price)}</td></tr>`}).join('')}
    </tbody></table></div>
+   ${discSummary(o)}
    <div class="totals"><div><span>Taxable value</span><b>${UI.m2(T.taxable)}</b></div><div><span>CGST</span><b>${UI.m2(T.cgst)}</b></div><div><span>SGST</span><b>${UI.m2(T.sgst)}</b></div><div class="grand"><span>Total</span><b>${UI.m2(T.total)}</b></div></div>
    ${o.note?`<p class="muted"><b>Note:</b> ${esc(o.note)}</p>`:''}
   </div>
@@ -153,6 +154,18 @@ V.order = function(id, key){
    ${(o.hist||[]).length?`<div class="card"><div class="card-h"><h2>History</h2></div><ul class="hist">${o.hist.slice().reverse().map(h=>`<li><span>${esc(h.msg)}</span><span class="muted small">${UI.dt(h.ts)} · ${esc(h.who)}</span></li>`).join('')}</ul></div>`:''}
   </div></div></div>`;
 };
+function discChip(list,price){
+  if(!(list>0)) return '';
+  const d=Math.round((list-price)/list*1000)/10;
+  if(Math.abs(d)<0.05) return '<span class="muted small">None</span>';
+  return d>0?`<span class="chip disc">−${d}%</span>`:`<span class="chip warn">+${Math.abs(d)}%</span>`;
+}
+function discSummary(o){
+  let listV=0,v=0; (o.lines||[]).forEach(l=>{ const p=E.product(l.sku); const q=E.shipQty(o,l); if(p){ listV+=q*p.price; v+=q*l.price; } });
+  const diff=listV-v; if(!(listV>0)||Math.abs(diff)<0.005) return '';
+  const pct=Math.round(Math.abs(diff)/listV*1000)/10;
+  return `<div class="disc-sum ${diff>0?'':'up'}">${UI.icon('tag')}<span>${diff>0?`Discount given to this customer: <b>${UI.m2(diff)}</b> (${pct}%) below list prices of ${UI.m2(listV)}`:`Charged <b>${UI.m2(-diff)}</b> (${pct}%) above list prices of ${UI.m2(listV)}`}, before GST.${o.pricesSaved?` ${o.pricesSaved} changed price${o.pricesSaved>1?'s were':' was'} saved to this customer's pricing.`:''}</span></div>`;
+}
 A['ord-confirm']=el=>{ const shorts=E.confirm(el.dataset.id); UI.toast(shorts&&shorts.length?'Confirmed. '+shorts.length+' line(s) short of stock':'Order confirmed and stock reserved', shorts&&shorts.length?'warn':'ok'); UI.rerender(); };
 A['ord-deliver']=el=>{ E.deliver(el.dataset.id); UI.toast('Marked delivered','ok'); UI.rerender(); };
 A['ord-cancel']=el=>{ const o=E.order(el.dataset.id); UI.modal(o.st==='Pending approval'?'Reject '+o.id:'Cancel '+o.id, `<label class="f">Reason<input name="reason" id="cancel-reason" placeholder="For example: customer changed the order"></label><p class="muted small">${E.LIVE.has(o.st)?'Reserved stock goes back to available.':''}</p>`, `<button class="btn" data-act="close-modal">Keep order</button><button class="btn danger" data-act="ord-cancel-go" data-id="${o.id}">${o.st==='Pending approval'?'Reject order':'Cancel order'}</button>`); };
@@ -227,9 +240,9 @@ ON['ed-qty']=el=>{ const l=UI.state.ed.lines[+el.dataset.i]; l.q=Math.max(0,+el.
 ON['ed-note']=el=>{ UI.state.ed.note=el.value; };
 A['ed-del']=el=>{ UI.state.ed.lines.splice(+el.dataset.i,1); part('ed-cart', edCart(UI.state.ed)); part('ed-res', edResults(UI.state.ed)); };
 A['ed-price']=el=>{ const s=UI.state.ed; const l=s.lines[+el.dataset.i]; const p=E.product(l.sku); const pr=s.cust?E.priceFor(s.cust,l.sku):{price:p.price,source:'List price'};
-  UI.modal('Price for '+p.name, `<p class="muted">${esc(pr.source)}: ${UI.m2(pr.price)} · list ${UI.m2(p.price)}</p><label class="f">Price for this order (₹)<input type="number" step="0.01" id="ed-price-v" value="${l.priceOverride!=null&&l.priceOverride!==''?l.priceOverride:pr.price}"></label><p class="muted small">A manual price applies to this order only and is recorded in the audit log.</p>`,
+  UI.modal('Price for '+p.name, `<p class="muted">${esc(pr.source)}: ${UI.m2(pr.price)} · list ${UI.m2(p.price)}</p><label class="f">Price for this order (₹)<input type="number" step="0.01" id="ed-price-v" value="${l.priceOverride!=null&&l.priceOverride!==''?l.priceOverride:pr.price}"></label><p class="muted small">Minimum selling price ${UI.m2(E.basePrice(l.sku))}${E.baseIsDefault(l.sku)?' (not set, so 88% of list)':''}: the price cannot go lower. When the order is confirmed or approved, this price is saved as the customer's price for this product.</p>`,
   `<button class="btn" data-act="ed-price-reset" data-i="${el.dataset.i}">Use price list</button><button class="btn primary" data-act="ed-price-set" data-i="${el.dataset.i}">Use this price</button>`); };
-A['ed-price-set']=el=>{ const l=UI.state.ed.lines[+el.dataset.i]; l.priceOverride=+document.getElementById('ed-price-v').value; UI.closeModal(); part('ed-cart', edCart(UI.state.ed)); };
+A['ed-price-set']=el=>{ const l=UI.state.ed.lines[+el.dataset.i]; const v=+document.getElementById('ed-price-v').value; if(!(v>0)) throw new Error('Enter a price'); E.checkFloor(l.sku, v); l.priceOverride=v; UI.closeModal(); part('ed-cart', edCart(UI.state.ed)); };
 A['ed-price-reset']=el=>{ UI.state.ed.lines[+el.dataset.i].priceOverride=null; UI.closeModal(); part('ed-cart', edCart(UI.state.ed)); };
 A['ed-save']=el=>{
   const s=UI.state.ed; const confirm=el.dataset.v==='confirm';
