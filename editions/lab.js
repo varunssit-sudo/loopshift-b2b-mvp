@@ -9,7 +9,7 @@ LS.ED = {
   tag: "Lab supplies demo · sample data",
   searchHint: "Search in English or Hindi, for example: hcl 2.5L, burette or परखनली",
   uploadHint: "Conc. HCl 2.5 L - 2 btl\nपरखनली - 2 डिब्बा\nVernier callipers - 15",
-  csvExample: "SLT-950,Potassium Iodide AR 100g,पोटैशियम आयोडाइड,SLT,100,g,jar,640,18",
+  csvExample: "SLT-950,Potassium Iodide AR 100g,पोटैशियम आयोडाइड,SLT,100,g,jar,640,18,560",
   titleSuffix: " · Lab Supplies",
   stateKey: "loopshift-lab-mvp-state-v1",
   company: "LoopShift Lab Supplies (demo)",

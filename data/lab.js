@@ -219,6 +219,8 @@ function parseVariant(v){
   const m = v.match(/^([\d.]+)(kg|g|L|ml|pc)\s+(\w+)$/);
   return {size:+m[1],unit:m[2],sell:m[3]};
 }
+/* sample minimum selling price: about 12% under list, rounded like the list price */
+function minSell(price){ const m=price*0.88; return price>=100?Math.round(m):Math.round(m*2)/2; }
 function baseQty(size,unit){ // in kg / L / pc
   if(unit==='g')return size/1000; if(unit==='ml')return size/1000; return size;
 }
@@ -246,7 +248,7 @@ function buildProducts(){
         out.push({
           sku:c.id+'-'+String(n).padStart(3,'0'), name:lbl?name+' '+lbl:name, base:name, hi, cat:c.id,
           aliases:al.split(',').map(s=>s.trim()).filter(Boolean),
-          packSize:pv.size, packUnit:pv.unit, sellUnit:pv.sell, price, gst,
+          packSize:pv.size, packUnit:pv.unit, sellUnit:pv.sell, price, gst, floor: minSell(price),
           active:true, lead: LEAD[c.id] + Math.floor(r()*3),
           zone: big?'Bulk store':ZONE[c.id],
           isNew:false
@@ -359,8 +361,8 @@ LS.generate = function(anchorKey){
     prof[p.sku]={pop,kind};
   });
   // two brand-new products with short history
-  const newOnes=[{sku:'IND-901',name:'Digital pH Meter Pocket',base:'Digital pH Meter Pocket',hi:'डिजिटल पीएच मीटर',cat:'IND',aliases:['ph meter','digital ph','ph pen'],packSize:1,packUnit:'pc',sellUnit:'piece',price:1450,gst:18,active:true,lead:7,zone:'Instrument shelf',isNew:true},
-                 {sku:'KIT-901',name:'Solar Energy Experiment Kit',base:'Solar Energy Experiment Kit',hi:'सौर ऊर्जा किट',cat:'KIT',aliases:['solar kit','solar panel kit'],packSize:1,packUnit:'pc',sellUnit:'kit',price:1650,gst:18,active:true,lead:9,zone:'Kit store',isNew:true}];
+  const newOnes=[{sku:'IND-901',name:'Digital pH Meter Pocket',base:'Digital pH Meter Pocket',hi:'डिजिटल पीएच मीटर',cat:'IND',aliases:['ph meter','digital ph','ph pen'],packSize:1,packUnit:'pc',sellUnit:'piece',price:1450,floor:1275,gst:18,active:true,lead:7,zone:'Instrument shelf',isNew:true},
+                 {sku:'KIT-901',name:'Solar Energy Experiment Kit',base:'Solar Energy Experiment Kit',hi:'सौर ऊर्जा किट',cat:'KIT',aliases:['solar kit','solar panel kit'],packSize:1,packUnit:'pc',sellUnit:'kit',price:1650,floor:1450,gst:18,active:true,lead:9,zone:'Kit store',isNew:true}];
   newOnes.forEach(p=>{products.push(p);prof[p.sku]={pop:2.2,kind:'new',since:-12}});
 
   /* what each kind of customer buys */

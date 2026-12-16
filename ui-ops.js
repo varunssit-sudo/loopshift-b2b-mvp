@@ -30,15 +30,15 @@ ON['cat-cat']=el=>{ UI.state.cat.cat=el.value; part('cat-list',catList()); };
 ON['cat-act']=el=>{ UI.state.cat.active=el.value; part('cat-list',catList()); };
 A['cat-view']=el=>{ UI.state.cat.view=el.dataset.v; UI.rerender(); };
 A['cat-more']=()=>{ UI.state.cat.n+=120; part('cat-list',catList()); };
-A['cat-csv']=()=>UI.csv('catalogue',[['sku','name','hindi','category','pack_size','pack_unit','selling_unit','price','gst','aliases','active']].concat(E.products().map(p=>[p.sku,p.name,p.hi,p.cat,p.packSize,p.packUnit,p.sellUnit,p.price,p.gst,(p.aliases||[]).join('; '),p.active?'yes':'no'])));
-A['csv-import']=()=>UI.modal('Import products from CSV', `<p class="small">Columns: <code>sku,name,hindi,category,pack_size,pack_unit,selling_unit,price,gst</code>. Existing SKUs are updated, new ones are added. Category is a code such as ${E.cats().slice(0,4).map(c=>c.id).join(', ')}.</p><textarea id="csv-in" rows="8" placeholder="sku,name,hindi,category,pack_size,pack_unit,selling_unit,price,gst&#10;${esc(LS.ED.csvExample)}"></textarea><div id="csv-out"></div>`, `<button class="btn" data-act="close-modal">Cancel</button><button class="btn" data-act="csv-check">Check</button><button class="btn primary" data-act="csv-go">Import</button>`);
+A['cat-csv']=()=>UI.csv('catalogue',[['sku','name','hindi','category','pack_size','pack_unit','selling_unit','price','gst','min_price','aliases','active']].concat(E.products().map(p=>[p.sku,p.name,p.hi,p.cat,p.packSize,p.packUnit,p.sellUnit,p.price,p.gst,E.basePrice(p.sku),(p.aliases||[]).join('; '),p.active?'yes':'no'])));
+A['csv-import']=()=>UI.modal('Import products from CSV', `<p class="small">Columns: <code>sku,name,hindi,category,pack_size,pack_unit,selling_unit,price,gst,min_price</code>. min_price (minimum selling price) is optional. Existing SKUs are updated, new ones are added. Category is a code such as ${E.cats().slice(0,4).map(c=>c.id).join(', ')}.</p><textarea id="csv-in" rows="8" placeholder="sku,name,hindi,category,pack_size,pack_unit,selling_unit,price,gst,min_price&#10;${esc(LS.ED.csvExample)}"></textarea><div id="csv-out"></div>`, `<button class="btn" data-act="close-modal">Cancel</button><button class="btn" data-act="csv-check">Check</button><button class="btn primary" data-act="csv-go">Import</button>`);
 function parseCsv(txt){
   const rows=txt.trim().split(/\r?\n/).map(l=>{ const out=[]; let cur='',q=false; for(const ch of l){ if(ch==='"'){q=!q;continue} if(ch===','&&!q){out.push(cur.trim());cur='';continue} cur+=ch; } out.push(cur.trim()); return out; });
   if(rows.length && /sku/i.test(rows[0][0])) rows.shift();
-  const res=[]; rows.forEach((r,i)=>{ const [sku,name,hi,cat,ps,pu,su,price,gst]=r; const errs=[];
+  const res=[]; rows.forEach((r,i)=>{ const [sku,name,hi,cat,ps,pu,su,price,gst,mp]=r; const errs=[]; const hasMp=mp!=null&&mp!=='';
     if(!sku) errs.push('SKU missing'); if(!name) errs.push('name missing'); if(!E.cat(cat)) errs.push('unknown category '+cat);
-    if(!(+ps>0)) errs.push('pack size'); if(!['kg','g','L','ml','pc'].includes(pu)) errs.push('pack unit must be kg, g, L, ml or pc'); if(!(+price>0)) errs.push('price'); if(![0,5,12,18,28].includes(+gst)) errs.push('GST must be 0, 5, 12, 18 or 28');
-    res.push({line:i+1, p:{sku,name,hi:hi||'',cat,packSize:+ps,packUnit:pu,sellUnit:su||'pack',price:+price,gst:+gst,base:name}, errs, exists:!!E.product(sku)}); });
+    if(!(+ps>0)) errs.push('pack size'); if(!['kg','g','L','ml','pc'].includes(pu)) errs.push('pack unit must be kg, g, L, ml or pc'); if(!(+price>0)) errs.push('price'); if(![0,5,12,18,28].includes(+gst)) errs.push('GST must be 0, 5, 12, 18 or 28'); if(hasMp&&!(+mp>0)) errs.push('min_price'); else if(hasMp&&+mp>+price) errs.push('min_price is above price');
+    res.push({line:i+1, p:{sku,name,hi:hi||'',cat,packSize:+ps,packUnit:pu,sellUnit:su||'pack',price:+price,gst:+gst,base:name,...(hasMp?{floor:+mp}:{})}, errs, exists:!!E.product(sku)}); });
   return res;
 }
 A['csv-check']=()=>{ const r=parseCsv(document.getElementById('csv-in').value); part('csv-out', `<p class="small">${r.filter(x=>!x.errs.length&&!x.exists).length} new · ${r.filter(x=>!x.errs.length&&x.exists).length} updates · <span class="${r.some(x=>x.errs.length)?'bad-t':''}">${r.filter(x=>x.errs.length).length} with problems</span></p>${r.filter(x=>x.errs.length).map(x=>`<div class="small bad-t">Line ${x.line}: ${esc(x.errs.join(', '))}</div>`).join('')}`); };
@@ -83,6 +83,7 @@ function prodForm(p){
    <label class="f">Pack unit<select name="packUnit">${opt(['kg','g','L','ml','pc'],p.packUnit)}</select></label>
    <label class="f">Selling unit<select name="sellUnit">${opt(['bag','pack','pouch','bottle','can','tin','block','box','roll','bucket','jar'],p.sellUnit)}</select></label>
    <label class="f">List price (₹)<input name="price" type="number" step="0.01" value="${p.price}" required></label>
+   <label class="f">Minimum selling price (₹)<input name="floor" type="number" step="0.01" value="${p.floor!=null?p.floor:''}" placeholder="${p.price?'If empty, '+(Math.round(p.price*88)/100):'If empty, 88% of list'}"></label>
    <label class="f">GST %<select name="gst">${[0,5,12,18,28].map(g=>`<option ${g===p.gst?'selected':''}>${g}</option>`).join('')}</select></label>
    <label class="f">Lead time (days)<input name="lead" type="number" value="${p.lead}"></label>
    <label class="f wide">Aliases and local names, comma separated<input name="aliases" value="${esc((p.aliases||[]).join(', '))}" placeholder="chawal, बासमती"></label>
@@ -92,8 +93,9 @@ function prodForm(p){
   UI.state.pfNew=isNew;
 }
 A['prod-save']=f=>{ const d=UI.formData(f); const isNew=UI.state.pfNew;
-  const p={sku:d.sku.trim().toUpperCase(),name:d.name.trim(),hi:d.hi.trim(),cat:d.cat,packSize:+d.packSize,packUnit:d.packUnit,sellUnit:d.sellUnit,price:+d.price,gst:+d.gst,lead:+d.lead||5,zone:d.zone,aliases:d.aliases.split(',').map(s=>s.trim()).filter(Boolean),active:!!d.active};
+  const p={sku:d.sku.trim().toUpperCase(),name:d.name.trim(),hi:d.hi.trim(),cat:d.cat,packSize:+d.packSize,packUnit:d.packUnit,sellUnit:d.sellUnit,price:+d.price,floor:d.floor===''||d.floor==null?null:+d.floor,gst:+d.gst,lead:+d.lead||5,zone:d.zone,aliases:d.aliases.split(',').map(s=>s.trim()).filter(Boolean),active:!!d.active};
   if(!p.sku||!p.name||!(p.price>0)||!(p.packSize>0)) throw new Error('SKU, name, pack size and price are required');
+  if(p.floor!=null && p.floor>p.price) throw new Error('The minimum selling price cannot be higher than the list price');
   if(isNew) p.base=p.name;
   E.saveProduct(p,isNew); UI.closeModal(); UI.toast(isNew?'Product added':'Product saved','ok'); UI.go('product-'+p.sku); UI.rerender(); };
 
@@ -178,12 +180,12 @@ function cpTable(cid){
   const c=E.customer(cid); const sp=E.specials(cid); const d=E.catDisc()[c.cat]||0;
   let list=UI.searchProducts(UI.state.cp.q); if(UI.state.cp.only) list=list.filter(p=>sp[p.sku]!=null);
   list=list.slice(0,80);
-  return `<div class="tw"><table class="t"><thead><tr><th></th><th>Product</th><th class="r">List price</th><th class="r">${esc(c.cat)} rate (${d}%)</th><th class="r">Special price</th><th class="r">Charged</th></tr></thead><tbody>${list.map(p=>{const pr=E.priceFor(cid,p.sku);const cr=Math.round(p.price*(1+d/100)*100)/100;return `<tr><td>${UI.thumb(p,28)}</td><td>${esc(p.name)}<div class="muted small sku">${p.sku}</div></td><td class="r num">${UI.m2(p.price)}</td><td class="r num">${UI.m2(cr)}</td><td class="r"><input class="num-in" type="number" step="0.01" placeholder="—" value="${sp[p.sku]!=null?sp[p.sku]:''}" data-on="cp-set" data-sku="${p.sku}" aria-label="Special price">${sp[p.sku]!=null?`<button class="icon-btn" data-act="cp-clear" data-sku="${p.sku}" title="Remove special price">${UI.icon('x')}</button>`:''}</td><td class="r num"><b>${UI.m2(pr.price)}</b></td></tr>`}).join('')}</tbody></table></div>`;
+  return `<div class="tw"><table class="t"><thead><tr><th></th><th>Product</th><th class="r">List price</th><th class="r">${esc(c.cat)} rate (${d}%)</th><th class="r">Special price</th><th class="r">Charged</th></tr></thead><tbody>${list.map(p=>{const pr=E.priceFor(cid,p.sku);const cr=Math.round(p.price*(1+d/100)*100)/100;return `<tr><td>${UI.thumb(p,28)}</td><td>${esc(p.name)}<div class="muted small sku">${p.sku}</div></td><td class="r num">${UI.m2(p.price)}<div class="muted small">min ${UI.m2(E.basePrice(p.sku))}</div></td><td class="r num">${UI.m2(cr)}</td><td class="r"><input class="num-in" type="number" step="0.01" placeholder="—" value="${sp[p.sku]!=null?sp[p.sku]:''}" data-on="cp-set" data-sku="${p.sku}" aria-label="Special price">${sp[p.sku]!=null?`<button class="icon-btn" data-act="cp-clear" data-sku="${p.sku}" title="Remove special price">${UI.icon('x')}</button>`:''}</td><td class="r num"><b>${UI.m2(pr.price)}</b></td></tr>`}).join('')}</tbody></table></div>`;
 }
 ON['cp-cust']=el=>UI.go(el.value?'customer-pricing-'+el.value:'customer-pricing');
 ON['cp-q']=UI.debounce(el=>{ UI.state.cp.q=el.value; part('cp-list',cpTable(UI.state.cpCust)); });
 ON['cp-only']=el=>{ UI.state.cp.only=el.checked; part('cp-list',cpTable(UI.state.cpCust)); };
-ON['cp-set']=el=>{ const v=el.value; E.setSpecial(UI.state.cpCust, el.dataset.sku, v===''?null:+v); UI.toast(v===''?'Special price removed':'Special price saved','ok'); part('cp-list',cpTable(UI.state.cpCust)); };
+ON['cp-set']=el=>{ const v=el.value; try{ E.setSpecial(UI.state.cpCust, el.dataset.sku, v===''?null:+v); }catch(e){ UI.toast(e.message,'bad'); part('cp-list',cpTable(UI.state.cpCust)); return; } if(0) E.setSpecial(UI.state.cpCust, el.dataset.sku, v===''?null:+v); UI.toast(v===''?'Special price removed':'Special price saved','ok'); part('cp-list',cpTable(UI.state.cpCust)); };
 A['cp-clear']=el=>{ E.setSpecial(UI.state.cpCust, el.dataset.sku, null); part('cp-list',cpTable(UI.state.cpCust)); };
 
 /* =================== INVENTORY =================== */

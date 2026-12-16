@@ -217,6 +217,8 @@ function parseVariant(v){
   const m = v.match(/^([\d.]+)(kg|g|L|ml|pc|m)\s+(\w+)$/);
   return {size:+m[1],unit:m[2],sell:m[3]};
 }
+/* sample minimum selling price: about 12% under list, rounded like the list price */
+function minSell(price){ const m=price*0.88; return price>=100?Math.round(m):Math.round(m*2)/2; }
 function baseQty(size,unit){ // in kg / L / pc
   if(unit==='g')return size/1000; if(unit==='ml')return size/1000; return size;
 }
@@ -239,7 +241,7 @@ function buildProducts(){
         out.push({
           sku:c.id+'-'+String(n).padStart(3,'0'), name:name+' '+(pv.size+pv.unit), base:name, hi, cat:c.id,
           aliases:al.split(',').map(s=>s.trim()).filter(Boolean),
-          packSize:pv.size, packUnit:pv.unit, sellUnit:pv.sell, price, gst,
+          packSize:pv.size, packUnit:pv.unit, sellUnit:pv.sell, price, gst, floor: minSell(price),
           active:true, lead: c.id==='DRY'?2:c.id==='FRZ'?3:c.id==='DFR'||c.id==='SPW'?7:4 + Math.floor(r()*3),
           zone: big?'Bulk store':['Rack A','Rack B','Rack C','Chiller'][c.id==='DRY'||c.id==='FRZ'?3:Math.floor(r()*3)],
           isNew:false
@@ -326,8 +328,8 @@ LS.generate = function(anchorKey){
     prof[p.sku]={pop,kind};
   });
   // two brand-new products with short history
-  const newOnes=[{sku:'PKD-901',name:'Peri Peri Seasoning 1kg',base:'Peri Peri Seasoning',hi:'पेरी पेरी मसाला',cat:'PKD',aliases:['peri peri','piri piri'],packSize:1,packUnit:'kg',sellUnit:'pack',price:540,gst:5,active:true,lead:6,zone:'Rack C',isNew:true},
-                 {sku:'SAU-901',name:'Mint Mayonnaise 1kg',base:'Mint Mayonnaise',hi:'पुदीना मेयो',cat:'SAU',aliases:['mint mayo','pudina mayo'],packSize:1,packUnit:'kg',sellUnit:'pouch',price:210,gst:5,active:true,lead:5,zone:'Chiller',isNew:true}];
+  const newOnes=[{sku:'PKD-901',name:'Peri Peri Seasoning 1kg',base:'Peri Peri Seasoning',hi:'पेरी पेरी मसाला',cat:'PKD',aliases:['peri peri','piri piri'],packSize:1,packUnit:'kg',sellUnit:'pack',price:540,floor:475,gst:5,active:true,lead:6,zone:'Rack C',isNew:true},
+                 {sku:'SAU-901',name:'Mint Mayonnaise 1kg',base:'Mint Mayonnaise',hi:'पुदीना मेयो',cat:'SAU',aliases:['mint mayo','pudina mayo'],packSize:1,packUnit:'kg',sellUnit:'pouch',price:210,floor:185,gst:5,active:true,lead:5,zone:'Chiller',isNew:true}];
   newOnes.forEach(p=>{products.push(p);prof[p.sku]={pop:3,kind:'new',since:-12}});
 
   /* customer favourites */

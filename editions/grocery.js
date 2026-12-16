@@ -9,7 +9,7 @@ LS.ED = {
   tag: "MVP demo · sample data",
   searchHint: "Search in English or Hindi, for example: basmati 25kg or हल्दी",
   uploadHint: "Basmati rice 25kg x 2\nअरहर दाल 30 किलो - 1\nRefined oil 15 ltr tin x 3",
-  csvExample: "PKD-950,Oregano Seasoning 500g,ओरेगैनो,PKD,500,g,pack,260,5",
+  csvExample: "PKD-950,Oregano Seasoning 500g,ओरेगैनो,PKD,500,g,pack,260,5,230",
   titleSuffix: "",
   stateKey: "loopshift-mvp-state-v1",
   company: "LoopShift Wholesale (demo)",

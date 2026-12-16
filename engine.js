@@ -164,7 +164,7 @@ E.saveProduct = function(p, isNew){
     bal[np.sku]={P:0,R:0}; bySku[np.sku]=[];
     log('Added product', np.sku+' '+np.name, np.sku);
   } else {
-    const keep = ['name','hi','cat','aliases','packSize','packUnit','sellUnit','price','gst','active','lead','zone','base'];
+    const keep = ['name','hi','cat','aliases','packSize','packUnit','sellUnit','price','gst','active','lead','zone','base','floor'];
     const ov = st.prodOv[p.sku] = st.prodOv[p.sku]||{};
     const before = pmap[p.sku];
     keep.forEach(k=>{ if(p[k]!==undefined){ ov[k]=p[k]; before[k]=p[k]; } });
@@ -186,7 +186,22 @@ E.saveCustomer = function(c, isNew){
   const nc = st.newCustomers.find(x=>x.id===c.id); if(nc) Object.assign(nc, ov);
   log('Edited customer', cmap[c.id].name, c.id); save(); return c.id;
 };
+/* minimum selling price: the lowest price any customer can be charged for a product. Set per product (floor);
+   a product without one falls back to cfg.floorPct % (default 88%) of its list price. */
+E.basePrice = function(sku){
+  const p=pmap[sku]; if(!p) return 0;
+  if(p.floor!=null && p.floor!=='' && +p.floor>0) return +p.floor;
+  const pct = (st.cfg && st.cfg.floorPct!=null) ? +st.cfg.floorPct : 88;
+  return Math.round(p.price*pct)/100;
+};
+E.baseIsDefault = sku=>{ const p=pmap[sku]; return !(p && p.floor!=null && p.floor!=='' && +p.floor>0); };
+function checkFloor(sku, price){
+  const b=E.basePrice(sku), p=pmap[sku];
+  if(price!=null && +price < b-0.004) throw new Error((p?p.name:sku)+': ₹'+(+price).toFixed(2)+' is below the minimum selling price of ₹'+b.toFixed(2)+'. Customer prices cannot go below it.');
+}
+E.checkFloor = checkFloor;
 E.setSpecial = function(cid, sku, price){
+  checkFloor(sku, price);
   st.special[cid]=st.special[cid]||{}; st.special[cid][sku]= price==null?null:+price;
   W.special[cid]=W.special[cid]||{};
   if(price==null) delete W.special[cid][sku]; else W.special[cid][sku]=+price;
@@ -273,7 +288,7 @@ E.priceFor = function(cid, sku){
   const sp = W.special[cid] && W.special[cid][sku];
   if(sp!=null) return {price:sp, source:'Special price', list:p.price};
   const d = c ? (E.catDisc()[c.cat]||0) : 0;
-  if(d) return {price:Math.round(p.price*(1+d/100)*100)/100, source:(d<0?'Category discount ':'Category rate +')+Math.abs(d)+'%', list:p.price};
+  if(d){ const cp=Math.round(p.price*(1+d/100)*100)/100, b=E.basePrice(sku); if(cp<b) return {price:b, source:'Minimum selling price', list:p.price}; return {price:cp, source:(d<0?'Category discount ':'Category rate +')+Math.abs(d)+'%', list:p.price}; }
   return {price:p.price, source:'List price', list:p.price};
 };
 E.lineTotals = function(l){
@@ -363,6 +378,7 @@ E.createOrder = function(spec){
     const q = Math.round(+l.q*1000)/1000; if(!(q>0)) throw new Error('Quantity must be more than zero for '+p.name);
     const pr = E.priceFor(c.id, p.sku);
     const price = (l.priceOverride!=null && l.priceOverride!=='') ? +l.priceOverride : pr.price;
+    if(l.priceOverride!=null && l.priceOverride!=='') checkFloor(p.sku, price);
     const ex = lines.find(x=>x.sku===p.sku && x.price===price);
     if(ex) ex.q += q; else lines.push({sku:p.sku, q, price, gst:p.gst, src: l.priceOverride!=null&&l.priceOverride!==''?'Manual price':pr.source, raw:l.raw, conf:l.conf});
   }
@@ -397,6 +413,7 @@ function resOf(o,l){ return l.res!=null ? l.res : (LIVE.has(o.st) ? l.q : 0); }
 E.resOf = resOf;
 function confirm(o){
   const shorts=[];
+  learnPrices(o);
   o.lines.forEach(l=>{
     const a = E.bal(l.sku).A;
     const r = Math.max(0, Math.min(l.q, a));
@@ -411,9 +428,24 @@ function touch(o){ if(o.seed){ st.orders[o.id]=o; } else st.orders[o.id]=o; }
 function release(o, why){
   o.lines.forEach(l=>{ const r=resOf(o,l); if(r>0) post(l.sku,'RELEASE',0,-r,o.id,why||'Reservation released'); l.res=0; });
 }
+/* when staff change a line price and the order is confirmed or approved, that price becomes the customer's
+   special price for the product, so the next order is priced the same way */
+function learnPrices(o){
+  const saved=[];
+  (o.lines||[]).forEach(l=>{
+    if(l.src!=='Manual price') return;
+    const cur=E.priceFor(o.cust,l.sku);
+    if(Math.abs(cur.price-l.price)<0.005) return;
+    if(l.price < E.basePrice(l.sku)-0.004) return;
+    E.setSpecial(o.cust, l.sku, l.price); saved.push((pmap[l.sku]||{}).name+' ₹'+(+l.price).toFixed(2));
+  });
+  if(saved.length){ o.pricesSaved=saved.length; hist(o,'Saved '+saved.length+' changed price'+(saved.length>1?'s':'')+' to customer pricing: '+saved.join(', ')); }
+  return saved;
+}
 E.updateDraft = function(id, lines, note){
   const o=omap[id]; if(!['Draft','Pending approval'].includes(o.st)) throw new Error('Only draft or pending orders can be edited');
   const c=cmap[o.cust];
+  lines.forEach(l=>{ if(l.price!=null && l.q>0 && l.src==='Manual price') checkFloor(l.sku, l.price); });
   o.lines = lines.map(l=>{ const p=pmap[l.sku]; const pr=E.priceFor(c.id,p.sku); return {sku:p.sku,q:+l.q,price:l.price!=null?+l.price:pr.price,gst:p.gst,src:l.src||pr.source,raw:l.raw,conf:l.conf}; }).filter(l=>l.q>0);
   if(note!=null) o.note=note;
   hist(o,'Edited ('+o.lines.length+' lines)'); touch(o); log('Edited order', o.id, o.id); save();

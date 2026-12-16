@@ -11,14 +11,14 @@ const MAX_CELL = 32000; // Excel's limit is 32,767 characters per cell
 // [key, header, type]  type: s text, n number, b yes/no, d date, l list (separated by ;), j JSON
 const SHEETS = {
   Products: [['sku','SKU'],['name','Name'],['hi','Hindi name'],['base','Base name'],['cat','Category code'],['aliases','Other names','l'],
-    ['packSize','Pack size','n'],['packUnit','Pack unit'],['sellUnit','Selling unit'],['price','List price','n'],['gst','GST %','n'],
+    ['packSize','Pack size','n'],['packUnit','Pack unit'],['sellUnit','Selling unit'],['price','List price','n'],['gst','GST %','n'],['floor','Minimum selling price','n'],
     ['active','Active','b'],['lead','Lead time (days)','n'],['zone','Store zone'],['isNew','Added here','b']],
   Customers: [['id','Customer ID'],['name','Name'],['cat','Type'],['contact','Contact person'],['phone','Phone'],['email','Email'],['gstin','GSTIN'],
     ['area','Area'],['bill','Billing address'],['ship','Shipping address'],['credit','Credit limit','n'],['outstanding','Outstanding','n'],
     ['portal','Portal access','b'],['active','Active','b']],
   SpecialPrices: [['cust','Customer ID'],['sku','SKU'],['price','Special price','n']],
   Orders: [['id','Order'],['ts','Created','d'],['cust','Customer ID'],['ch','Channel'],['st','Status'],['by','Created by'],['note','Note'],['ref','Reference'],['creditFlag','Credit flag']],
-  OrderLines: [['order','Order'],['n','Line','n'],['sku','SKU'],['q','Quantity','n'],['price','Unit price','n'],['gst','GST %','n'],['src','Price source'],['raw','Written as'],['conf','AI confidence','n']],
+  OrderLines: [['order','Order'],['n','Line','n'],['sku','SKU'],['q','Quantity','n'],['price','Unit price','n'],['gst','GST %','n'],['floor','Minimum selling price','n'],['src','Price source'],['raw','Written as'],['conf','AI confidence','n']],
   OrderHistory: [['order','Order'],['ts','When','d'],['who','Who'],['msg','What happened']],
   StockMovements: [['ts','When','d'],['sku','SKU'],['type','Type'],['dP','Physical change','n'],['dR','Reserved change','n'],['ref','Reference'],['note','Note'],['by','By']],
   Learning: [['key','Written text'],['sku','Product SKU'],['kind','Kind'],['from','Instead of SKU'],['count','Fixes','n'],['rejects','Against','n']],
