@@ -6,12 +6,12 @@
 'use strict';
 const LS = window.LS;
 const E = LS.E = {};
-const KEY = 'loopshift-mvp-state-v1';
+const KEY = LS.ED.stateKey; // each edition keeps its own browser data, so both can share one web address
 const DAY = 864e5;
 
 /* ---------------- configuration defaults ---------------- */
 const DEFAULT_CFG = {
-  company:'LoopShift Wholesale (demo)', gstState:'Jharkhand',
+  company:LS.ED.company, gstState:'Jharkhand',
   reviewDays:30, fastPct:60, mediumPct:25,          // movement classes by % of days with sales
   safetyDays:3, reviewCycleDays:7, excessDays:60, risingFactor:1.5, risingWindow:14,
   minHistoryDays:21,
@@ -47,7 +47,10 @@ function blankState(anchor){
   return {v:1, anchor, orders:{}, newOrderIds:[], txns:[], prodOv:{}, newProducts:[], custOv:{}, newCustomers:[],
     special:{}, aliases:{}, cfg:{}, audit:[], seq:null, grn:null, adj:1000, users:null, session:{user:'U1',role:'Owner',cust:'C001'}};
 }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(st)); }catch(e){ console.warn('save failed',e); } }
+function save(){
+  if(st && st.mode==='live'){ if(E.onSave) try{ E.onSave(); }catch(e){ console.warn('save hook failed',e); } return; }
+  try{ localStorage.setItem(KEY, JSON.stringify(st)); }catch(e){ console.warn('save failed',e); }
+}
 E.save = save;
 function changed(){ return st.newOrderIds.length || Object.keys(st.orders).length || st.txns.length || Object.keys(st.prodOv).length || st.newProducts.length || Object.keys(st.custOv).length || Object.keys(st.special).length; }
 
@@ -59,12 +62,38 @@ E.load = function(){
   build();
   save();
 };
-E.reset = function(){ const s=st.session, c=st.cfg, l=st.learn; st = blankState(LS.dayKey(new Date())); st.session=s; st.cfg=c; st.learn=l; build(); log('Reset demo data','All demo orders, stock and edits regenerated'); save(); };
-E.isStale = ()=> st.anchor!==LS.dayKey(new Date());
+/* Live mode: a real business signed in to the shared database. No sample data, no demo refresh;
+   everything is kept in st (new* lists, orders, txns) and saved through E.onSave. */
+E.liveBlank = function(meta){
+  const today = LS.dayKey(new Date());
+  const st0 = blankState(today); st0.mode='live'; st0.t0 = Date.now(); st0.seq=10001; st0.grn=1;
+  st0.newCustomers=[{id:'C000',name:'Cash / Walk-in Customer',cat:'Walk-in',contact:'Counter sale',phone:'',email:'',gstin:'',area:'Counter',bill:'Counter sale, no address',ship:'Collected at warehouse',credit:0,outstanding:0,portal:false,active:true}];
+  st0.cfg = {company:(meta&&meta.company)||''}; st0.learn=[];
+  return st0;
+};
+E.loadLive = function(state, session){
+  st = state; st.mode='live'; st.v=1; st.anchor = LS.dayKey(new Date());
+  ['orders','special','prodOv','custOv','aliases','cfg'].forEach(k=>{ if(!st[k]||typeof st[k]!=='object') st[k]={}; });
+  ['newOrderIds','txns','newProducts','newCustomers','audit'].forEach(k=>{ if(!Array.isArray(st[k])) st[k]=[]; });
+  if(!st.learn) st.learn=[];
+  if(st.seq==null) st.seq=10001; if(st.grn==null) st.grn=1; if(st.adj==null) st.adj=1000;
+  if(!st.t0) st.t0 = Math.min(Date.now(), ...st.txns.map(t=>t.ts), ...Object.values(st.orders).map(o=>o.ts));
+  st.newOrderIds = Object.keys(st.orders);
+  st.session = Object.assign({cust:'C000'}, session||{});
+  if(session && session.users) { st.users = session.users; delete st.session.users; }
+  build();
+};
+E.isLive = ()=> !!(st && st.mode==='live');
+E.state = ()=>st;
+E.reset = function(){
+  if(st.mode==='live') throw new Error('Refresh is only for the demo'); const s=st.session, c=st.cfg, l=st.learn; st = blankState(LS.dayKey(new Date())); st.session=s; st.cfg=c; st.learn=l; build(); log('Reset demo data','All demo orders, stock and edits regenerated'); save(); };
+E.isStale = ()=> st.mode!=='live' && st.anchor!==LS.dayKey(new Date());
 E.anchor = ()=>st.anchor;
 
 function build(){
-  W = LS.generate(st.anchor);
+  W = st.mode==='live'
+    ? {anchor:st.anchor, products:[], customers:[], orders:[], txns:[], special:{}, days:0, t0:st.t0, nextSeq:st.seq, nextGrn:st.grn}
+    : LS.generate(st.anchor);
   W.products = W.products.concat(st.newProducts.map(p=>Object.assign({},p)));
   W.products.forEach(p=>{ if(st.prodOv[p.sku]) Object.assign(p, st.prodOv[p.sku]); });
   W.customers = W.customers.concat(st.newCustomers.map(c=>Object.assign({},c)));
@@ -270,7 +299,8 @@ function sizeOf(text){
   if(/^(kg|kilo|किलो|केजी)$/.test(u)) u='kg'; else if(/^(g|gm|gram|ग्राम)$/.test(u)) u='g'; else if(/^(l|ltr|liter|litre|ली|लीटर)$/.test(u)) u='L'; else if(u==='ml') u='ml'; else u='pc';
   return {n,u};
 }
-function tokens(s){ return norm(s).split(' ').filter(w=>w && !/^\d+(\.\d+)?$/.test(w) && !/^(kg|g|gm|l|ltr|ml|pc|pcs|x|nos|no|pkt|packet|bag|bori|बोरी|बोरा|पैकेट|टीन|tin|can|किलो|ली)$/.test(w)); }
+const UNIT_WORDS = new RegExp('^('+LS.ED.unitWords+')$');
+function tokens(s){ return norm(s).split(' ').filter(w=>w && !/^\d+(\.\d+)?$/.test(w) && !UNIT_WORDS.test(w)); }
 function textOf(p, auto){ return norm([p.name,p.base,p.hi,(p.aliases||[]).join(' '),((auto||{})[p.sku]||[]).join(' ')].join(' ')); }
 E.match = function(text, limit){
   const t = norm(text); if(!t) return [];
@@ -290,6 +320,7 @@ E.match = function(text, limit){
     if(/(बोरी|बोरा|bori|bora|sack|bag)/.test(t)) score += p.sellUnit==='bag' ? 0.25 + Math.min(0.25,p.packSize/200) : -0.1;
     if(/(टीन|tin|can)/.test(t)) score += (p.sellUnit==='tin'||p.sellUnit==='can') ? 0.25 : 0;
     if(/(पैकेट|pkt|packet|pouch)/.test(t)) score += (p.sellUnit==='pack'||p.sellUnit==='pouch') ? 0.15 : 0;
+    if(LS.ED.scoreBoost) score += LS.ED.scoreBoost(t,p);
     if(size){
       const same = (size.u===p.packUnit && Math.abs(size.n-p.packSize)<1e-6) || (size.u==='kg'&&p.packUnit==='g'&&size.n*1000===p.packSize) || (size.u==='L'&&p.packUnit==='ml'&&size.n*1000===p.packSize);
       score += same ? 0.6 : -0.25;
@@ -299,7 +330,7 @@ E.match = function(text, limit){
   out.sort((a,b)=>b.score-a.score);
   return out.slice(0, limit||8);
 };
-/* turns a typed or pasted line like "Basmati 25kg x 2" or "हल्दी 1 kg — 3 पैकेट" into qty + candidates */
+/* turns a typed or pasted line (see LS.ED.uploadHint for examples) into qty + candidates */
 E.parseLine = function(raw){
   const s = String(raw).trim(); if(!s) return null;
   let qty = null;

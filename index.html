@@ -30,11 +30,15 @@
   <main id="main"><div class="page"><p class="muted">Loading…</p></div></main>
 </div>
 <noscript><p style="padding:24px">This demo needs JavaScript.</p></noscript>
-<script src="data.js"></script>
+<script src="config.js"></script>
+<script src="editions/grocery.js"></script>
+<script src="data/grocery.js"></script>
 <script src="engine.js"></script>
+<script src="store-xlsx.js"></script>
 <script src="ui-core.js"></script>
 <script src="ui-orders.js"></script>
 <script src="ui-ops.js"></script>
-<script>LS.UI.start();</script>
+<script src="cloud.js"></script>
+<script>if(window.LS_CONFIG&&LS_CONFIG.api){var x=document.createElement('script');x.src='vendor/exceljs.min.js';x.onload=function(){LS.Cloud.start()};x.onerror=function(){LS.Cloud.start()};document.body.appendChild(x);}else LS.Cloud.start();</script>
 </body>
 </html>

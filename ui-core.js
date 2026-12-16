@@ -7,6 +7,8 @@ const UI = LS.UI = {V:{}, A:{}, state:{}};
 /* ---------- tiny helpers ---------- */
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 UI.esc = esc;
+/* assets sit next to the shared code; an edition in a sub-folder (lab/) finds them through the header logo's path */
+UI.asset = name=>{ const img=document.querySelector('.top .brand img'); const src=img?img.getAttribute('src'):'assets/x'; return src.slice(0, src.lastIndexOf('/')+1)+name; };
 UI.money = (n,dp)=>E.money(n,dp);
 UI.m2 = n=>E.money(n,2);
 UI.q = q=>E.qtyFmt(q);
@@ -65,7 +67,7 @@ UI.icon = (n,cls)=>'<svg class="ic '+(n==='sparkles'?'ic-ai ':'')+(cls||'')+'" v
 /* ---------- product thumbnails (drawn by selling unit, coloured by category) ---------- */
 UI.thumb = function(p, size){
   size = size||40; const cat = E.cat(p.cat)||{col:'#9AA3B8'}; const c = cat.col;
-  const lbl = (p.packSize+(p.packUnit==='pc'?'':p.packUnit)).replace('.0','');
+  const lbl = LS.ED.packLabel ? LS.ED.packLabel(p) : (p.packSize+(p.packUnit==='pc'?'':p.packUnit)).replace('.0','');
   const shapes = {
     bag:`<path d="M14 14 Q20 8 26 14 L30 14 Q36 10 38 16 L44 54 Q32 60 20 54 Z" transform="translate(-4 0)" fill="${c}" stroke="#0003"/><path d="M14 14 Q22 18 30 14" stroke="#0004" fill="none" transform="translate(-4 0)"/>`,
     pack:`<rect x="12" y="10" width="32" height="44" rx="5" fill="${c}" stroke="#0003"/><rect x="12" y="10" width="32" height="7" rx="3" fill="#0002"/>`,
@@ -77,7 +79,12 @@ UI.thumb = function(p, size){
     box:`<path d="M10 22 l18 -8 l18 8 v22 l-18 8 l-18 -8z" fill="${c}" stroke="#0003"/><path d="M10 22 l18 8 l18 -8 M28 30 v22" stroke="#0004" fill="none"/>`,
     roll:`<rect x="10" y="20" width="36" height="22" rx="4" fill="${c}" stroke="#0003"/><ellipse cx="10" cy="31" rx="4" ry="11" fill="#fff" stroke="#0003"/><circle cx="10" cy="31" r="3" fill="#0004"/>`,
     bucket:`<path d="M12 18 h32 l-4 36 h-24 z" fill="${c}" stroke="#0003"/><path d="M12 18 q16 -14 32 0" stroke="#0005" fill="none"/>`,
-    jar:`<rect x="18" y="8" width="20" height="7" rx="2" fill="#0004"/><rect x="14" y="15" width="28" height="39" rx="6" fill="${c}" stroke="#0003"/>`
+    jar:`<rect x="18" y="8" width="20" height="7" rx="2" fill="#0004"/><rect x="14" y="15" width="28" height="39" rx="6" fill="${c}" stroke="#0003"/>`,
+    piece:`<path d="M23 8 h10 v14 l11 24 q2 8 -6 8 h-20 q-8 0 -6 -8 l11 -24z" fill="${c}" stroke="#0003"/><rect x="21" y="6" width="14" height="4" rx="1.5" fill="#0004"/>`,
+    set:`<rect x="9" y="16" width="38" height="36" rx="4" fill="${c}" stroke="#0003"/><rect x="9" y="16" width="38" height="8" rx="3" fill="#0002"/><circle cx="18" cy="20" r="1.6" fill="#0005"/><circle cx="38" cy="20" r="1.6" fill="#0005"/>`,
+    kit:`<rect x="8" y="18" width="40" height="34" rx="4" fill="${c}" stroke="#0003"/><path d="M21 18 v-5 h14 v5" fill="none" stroke="#0005" stroke-width="2.5"/><rect x="8" y="26" width="40" height="3" fill="#0002"/>`,
+    pair:`<rect x="10" y="14" width="15" height="40" rx="2" fill="${c}" stroke="#0003"/><rect x="10" y="14" width="15" height="12" rx="2" fill="#0003"/><rect x="31" y="14" width="15" height="40" rx="2" fill="${c}" stroke="#0003"/><rect x="31" y="42" width="15" height="12" rx="2" fill="#0003"/>`,
+    bundle:`<ellipse cx="28" cy="34" rx="18" ry="16" fill="none" stroke="${c}" stroke-width="5"/><ellipse cx="28" cy="34" rx="11" ry="9" fill="none" stroke="${c}" stroke-width="4"/><rect x="40" y="10" width="6" height="12" rx="1" fill="#0004"/>`
   };
   const body = shapes[p.sellUnit]||shapes.pack;
   return `<svg class="thumb" width="${size}" height="${size}" viewBox="0 0 56 60" role="img" aria-label="${esc(p.sellUnit)}"><rect x="0" y="0" width="56" height="60" rx="10" class="thumb-bg"/>${body}<rect x="13" y="33" width="30" height="13" rx="3" fill="#ffffffd9"/><text x="28" y="43" text-anchor="middle" font-size="${lbl.length>5?7.5:9}" font-weight="700" font-family="Inter,sans-serif" fill="#0B1020">${esc(lbl)}</text></svg>`;
@@ -203,7 +210,7 @@ function render(keepScroll){
   if(!r || (r.area==='portal' ? role!=='Customer portal' : !can(r.area) && !(r.area==='inventory'))){ hash=home(); r=resolve(hash); if(location.hash!=='#'+hash){ history.replaceState(null,'','#'+hash); } }
   if(r.area==='inventory' && !can('inventory')){ hash=home(); r=resolve(hash); history.replaceState(null,'','#'+hash); }
   document.getElementById('nav').innerHTML = navHtml(hash);
-  document.getElementById('who').innerHTML = whoHtml();
+  document.getElementById('who').innerHTML = UI.whoHtml ? UI.whoHtml() : whoHtml();
   const main=document.getElementById('main');
   const y=window.scrollY;
   let html;
@@ -213,9 +220,10 @@ function render(keepScroll){
   document.body.classList.remove('nav-open');
   if(keepScroll===true || hash===lastHash) window.scrollTo(0,y); else window.scrollTo(0,0);
   lastHash=hash;
-  document.title = (main.querySelector('h1')?main.querySelector('h1').textContent+' · ':'')+'LoopShift Commerce';
+  document.title = (main.querySelector('h1')?main.querySelector('h1').textContent+' · ':'')+'LoopShift Commerce'+(LS.ED.titleSuffix||'');
 }
 UI.render = render;
+UI.home = home;
 
 function whoHtml(){
   const s=E.session();
@@ -232,6 +240,7 @@ function whoHtml(){
 UI.on = {};
 UI.stateInit = [];
 UI.on.role = function(el){
+  if(E.isLive()) return; // signed-in accounts keep the role they were given
   const role=el.value; const u=E.users().find(x=>x.role===role);
   E.setSession({role, user: u?u.id:E.session().user});
   E.log('Switched view', role);
@@ -275,12 +284,12 @@ UI.refocus = function(sel){
 };
 UI.debounce = (fn,ms)=>{ let t; return function(){ const a=arguments; clearTimeout(t); t=setTimeout(()=>fn.apply(this,a), ms||180); }; };
 
-UI.start = function(){
-  E.load();
+UI.start = function(loaded){
+  if(!loaded) E.load();
   const th = localStorage.getItem('loopshift-theme') || (matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
   document.documentElement.setAttribute('data-theme', th);
   document.getElementById('theme-btn').innerHTML=UI.icon(th==='dark'?'sun':'moon');
-  window.addEventListener('hashchange', ()=>render());
+  if(!UI._started){ window.addEventListener('hashchange', ()=>render()); UI._started=true; }
   render();
 };
 })();

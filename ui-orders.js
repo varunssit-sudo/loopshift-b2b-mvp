@@ -176,7 +176,7 @@ V.orderEdit = function(param, key){
    <div>
     <div class="card"><div class="card-h"><h2>Customer</h2></div><div id="ed-cust">${edCust(s)}</div></div>
     <div class="card"><div class="card-h"><h2>Add products</h2></div>
-     <div class="toolbar"><input type="search" id="ed-q" placeholder="Search in English or Hindi, for example: basmati 25kg or हल्दी" value="${esc(s.q)}" data-on="ed-q" data-live><select data-on="ed-cat"><option value="">All categories</option>${E.cats().map(c=>`<option value="${c.id}" ${s.cat===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
+     <div class="toolbar"><input type="search" id="ed-q" placeholder="${esc(LS.ED.searchHint)}" value="${esc(s.q)}" data-on="ed-q" data-live><select data-on="ed-cat"><option value="">All categories</option>${E.cats().map(c=>`<option value="${c.id}" ${s.cat===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
      <div id="ed-res">${edResults(s)}</div></div>
    </div>
    <div class="card sticky"><div class="card-h"><h2>Order</h2></div><div id="ed-cart">${edCart(s)}</div></div>
@@ -276,7 +276,7 @@ V.upload = function(param, key){
    <div class="card"><div class="card-h"><h2>1. Choose the note</h2></div>
     <div class="samples">${LS.SAMPLE_NOTES.map(n=>`<button class="sample ${s.src===n.id?'on':''}" data-act="up-sample" data-id="${n.id}" data-portal="${portal?1:''}"><canvas id="mini-${n.id}" width="224" height="176" aria-label="${esc(n.title)}"></canvas><span>${esc(n.title)}</span></button>`).join('')}</div>
     <div class="up-or"><label class="btn ${s.src==='file'?'primary':''}">${UI.icon('upload')}Upload a photo<input type="file" accept="image/*" capture="environment" data-on="up-file" data-portal="${portal?1:''}" hidden></label><button class="btn ${s.src==='text'?'primary':''}" data-act="up-text" data-portal="${portal?1:''}">Type or paste the lines</button></div>
-    ${s.src==='text'?`<label class="f">One product per line<textarea id="up-text" rows="8" placeholder="Basmati rice 25kg x 2&#10;अरहर दाल 30 किलो - 1&#10;Refined oil 15 ltr tin x 3" data-on="up-textv" data-live>${esc(s.text)}</textarea></label>`:''}
+    ${s.src==='text'?`<label class="f">One product per line<textarea id="up-text" rows="8" placeholder="${esc(LS.ED.uploadHint)}" data-on="up-textv" data-live>${esc(s.text)}</textarea></label>`:''}
     ${s.image?`<img class="note-img" src="${s.image}" alt="Selected note">`:''}
     ${!portal?`<label class="f">Customer<select data-on="up-cust"><option value="">${s.lines?'Choose the customer':'Detect from the note'}</option>${E.customers().filter(c=>c.active).map(c=>`<option value="${c.id}" ${s.cust===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label>`:''}
     <button class="btn primary wide" data-act="up-read" data-portal="${portal?1:''}" ${(s.image||s.text)&&s.status!=='reading'?'':'disabled'}>${UI.icon('sparkles')}${s.status==='reading'?'Reading the note…':'Read the order'}</button>
@@ -342,7 +342,7 @@ A['up-read']=async el=>{
     } else if(s.src && s.src.startsWith('s')){
       mode='demo'; await new Promise(r=>setTimeout(r,1400));
       const n=LS.SAMPLE_NOTES.find(x=>x.id===s.src); cust=(E.customers().find(c=>c.name===n.cust)||{}).id||'';
-      lines=n.expect.map(([hint,q,conf],i)=>{ const raw=n.lines[i]; const m=E.match(raw,6); const sku=(E.match(hint,1)[0]||{}).sku, cf=conf;
+      lines=n.expect.map(([hint,q,conf],i)=>{ const raw=n.lines[i]; const m=E.match(raw,6); const sku=E.product(hint)?hint:(E.match(hint,1)[0]||{}).sku, cf=conf;
         return {raw, sku, q, conf:cf, cands:[...new Set([sku].concat(m.map(x=>x.sku)))]}; });
     } else {
       throw new Error(portal?'In this demo, try one of the three sample notes or type the lines.':'Reading your own photos needs a Claude API key. Add one in Configuration, or type the lines instead.');
@@ -393,7 +393,7 @@ async function aiRead(dataUrl, key){
     model:E.cfg().aiModel, max_tokens:16000,
     betas:['server-side-fallback-2026-07-01'], fallbacks:'default',
     output_config:{effort:'medium', format:{type:'json_schema', schema}},
-    system:'You read handwritten purchase orders sent to an Indian grocery wholesaler. Notes may be in Hindi (Devanagari), English or a mix, often with Hinglish words (chawal, dal, tel, bori). Transcribe each order line, then match it to exactly one SKU from the catalogue, choosing the pack size the customer means (for example "2 बोरी" of rice usually means 25kg or 50kg bags; a tin of oil is 15L or 15kg). Quantity is the number of selling units. Be honest in confidence: lower it when handwriting is unclear, the size is ambiguous, or several SKUs fit.',
+    system:LS.ED.aiSystem,
     messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:m[1],data:m[2]}},{type:'text',text:'Catalogue (SKU | name | Hindi name | aliases | selling unit):\n'+catalogue+'\n\nRead the order in the image.'}]}]
   });
   const msg=await stream.finalMessage();

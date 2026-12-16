@@ -31,7 +31,7 @@ ON['cat-act']=el=>{ UI.state.cat.active=el.value; part('cat-list',catList()); };
 A['cat-view']=el=>{ UI.state.cat.view=el.dataset.v; UI.rerender(); };
 A['cat-more']=()=>{ UI.state.cat.n+=120; part('cat-list',catList()); };
 A['cat-csv']=()=>UI.csv('catalogue',[['sku','name','hindi','category','pack_size','pack_unit','selling_unit','price','gst','aliases','active']].concat(E.products().map(p=>[p.sku,p.name,p.hi,p.cat,p.packSize,p.packUnit,p.sellUnit,p.price,p.gst,(p.aliases||[]).join('; '),p.active?'yes':'no'])));
-A['csv-import']=()=>UI.modal('Import products from CSV', `<p class="small">Columns: <code>sku,name,hindi,category,pack_size,pack_unit,selling_unit,price,gst</code>. Existing SKUs are updated, new ones are added. Category is a code such as ${E.cats().slice(0,4).map(c=>c.id).join(', ')}.</p><textarea id="csv-in" rows="8" placeholder="sku,name,hindi,category,pack_size,pack_unit,selling_unit,price,gst&#10;PKD-950,Oregano Seasoning 500g,ओरेगैनो,PKD,500,g,pack,260,5"></textarea><div id="csv-out"></div>`, `<button class="btn" data-act="close-modal">Cancel</button><button class="btn" data-act="csv-check">Check</button><button class="btn primary" data-act="csv-go">Import</button>`);
+A['csv-import']=()=>UI.modal('Import products from CSV', `<p class="small">Columns: <code>sku,name,hindi,category,pack_size,pack_unit,selling_unit,price,gst</code>. Existing SKUs are updated, new ones are added. Category is a code such as ${E.cats().slice(0,4).map(c=>c.id).join(', ')}.</p><textarea id="csv-in" rows="8" placeholder="sku,name,hindi,category,pack_size,pack_unit,selling_unit,price,gst&#10;${esc(LS.ED.csvExample)}"></textarea><div id="csv-out"></div>`, `<button class="btn" data-act="close-modal">Cancel</button><button class="btn" data-act="csv-check">Check</button><button class="btn primary" data-act="csv-go">Import</button>`);
 function parseCsv(txt){
   const rows=txt.trim().split(/\r?\n/).map(l=>{ const out=[]; let cur='',q=false; for(const ch of l){ if(ch==='"'){q=!q;continue} if(ch===','&&!q){out.push(cur.trim());cur='';continue} cur+=ch; } out.push(cur.trim()); return out; });
   if(rows.length && /sku/i.test(rows[0][0])) rows.shift();
@@ -72,7 +72,7 @@ function ledgerTable(tx, showProd){
 A['prod-edit']=el=>prodForm(E.product(el.dataset.sku));
 V.productEdit=function(){ UI.after=()=>prodForm(null); return V.catalogue(); };
 function prodForm(p){
-  const isNew=!p; p=p||{sku:'',name:'',hi:'',cat:'RIC',packSize:1,packUnit:'kg',sellUnit:'pack',price:'',gst:5,aliases:[],lead:5,zone:'Rack A',active:true};
+  const isNew=!p; p=p||Object.assign({}, LS.ED.productDefaults, {aliases:[]});
   const opt=(arr,v)=>arr.map(x=>`<option ${x===v?'selected':''}>${x}</option>`).join('');
   UI.modal(isNew?'Add product':'Edit '+p.sku, `<form id="pf" data-submit="prod-save" class="form-grid">
    <label class="f">SKU<input name="sku" value="${esc(p.sku)}" ${isNew?'required placeholder="For example PKD-950"':'readonly'}></label>
@@ -145,7 +145,7 @@ A['cust-order']=el=>{ UI.state.ed={key:'new',cust:el.dataset.id,lines:[],note:''
 A['cust-edit']=el=>custForm(E.customer(el.dataset.id));
 V.customerEdit=function(){ UI.after=()=>custForm(null); return V.customers(); };
 function custForm(c){
-  const isNew=!c; c=c||{name:'',cat:'Restaurant',contact:'',phone:'',email:'',gstin:'',area:'',bill:'',ship:'Same as billing',credit:50000,portal:false,active:true};
+  const isNew=!c; c=c||Object.assign({}, LS.ED.customerDefaults);
   UI.modal(isNew?'Add customer':'Edit '+c.name, `<form id="cf" data-submit="cust-save" class="form-grid">
    <label class="f wide">Business name<input name="name" value="${esc(c.name)}" required></label>
    <label class="f">Type<select name="cat">${Object.keys(LS.CAT_DISC).map(k=>`<option ${k===c.cat?'selected':''}>${esc(k)}</option>`).join('')}</select></label>
@@ -216,7 +216,7 @@ V.adjustments=function(param){
     <label class="f wide">Reason<select name="reason">${['Damaged in storage','Torn or leaking pack','Expired','Count correction','Found during count','Sample or internal use','Returned by customer'].map(r=>`<option>${r}</option>`).join('')}</select></label><label class="f wide">Note<input name="note" placeholder="Optional"></label></div>
     <button class="btn primary" type="submit">Record adjustment</button></form>
    <form class="card" data-submit="rcv-save"><div class="card-h"><h2>Receive goods</h2></div>
-    <div class="form-grid"><label class="f">Quantity (${esc(p.sellUnit)}s)<input name="q" type="number" step="any" min="0" required></label><label class="f">Supplier<input name="sup" list="sups" placeholder="Supplier name"><datalist id="sups">${['Bharat Agro Suppliers','Jharkhand Grain Co.','Eastern Spice Traders','Kolkata Oil Mills','Fresh Dairy Co-op','Metro Packaging Pvt','Coldline Frozen Foods','Hygiene Plus Distributors'].map(s=>`<option>${s}</option>`).join('')}</datalist></label><label class="f wide">Supplier invoice or note<input name="note"></label></div>
+    <div class="form-grid"><label class="f">Quantity (${esc(p.sellUnit)}s)<input name="q" type="number" step="any" min="0" required></label><label class="f">Supplier<input name="sup" list="sups" placeholder="Supplier name"><datalist id="sups">${LS.SUPPLIERS.map(s=>`<option>${s}</option>`).join('')}</datalist></label><label class="f wide">Supplier invoice or note<input name="note"></label></div>
     <button class="btn primary" type="submit">Record receipt</button><p class="muted small">There is no purchase-order module in this phase, so receipts are entered directly.</p></form></div>
    <div class="card"><div class="card-h"><h2>Ledger for this product</h2></div>${ledgerTable(E.txns(sku).slice(-12).reverse(),false)}</div>`:''}
   <div class="card"><div class="card-h"><h2>Recent adjustments and receipts</h2></div>${ledgerTable(recent,true)}</div></div>`;
@@ -311,7 +311,7 @@ function sheet(o, printOnly){
       <td class="c">${edit?`<label class="big-tick"><input type="checkbox" data-on="pk-ok" data-id="${o.id}" data-i="${i}" ${pl.ok?'checked':''} aria-label="Verified"><span></span></label>`:`<span class="box sq">${pl.ok?'✓':''}</span>`}</td></tr>
       ${shortStock||iss.length&&!printOnly?`<tr class="ps-msg ${cls}"><td></td><td colspan="9">${shortStock?`<span class="chip bad">Stock short: only ${UI.q(E.resOf(o,l))} reserved</span> `:''}${iss.filter(x=>x.kind!=='incomplete').map(x=>`<span class="chip ${x.kind==='unchecked'?'warn':'bad'}">${esc(x.msg)}</span>`).join(' ')}</td></tr>`:''}`; }).join('');
   const done=o.pick?o.pick.lines.filter((x,i)=>x.picked!=null&&x.ok).length:0;
-  return `<div class="sheet"><div class="sheet-h"><div><div class="sheet-brand"><img class="logo-light" src="assets/loopshift-commerce-lockup.svg" alt="LoopShift Commerce"><img class="logo-dark" src="assets/loopshift-commerce-lockup-white.svg" alt="LoopShift Commerce"><span class="sheet-kind">Picking sheet</span></div><h2>${o.id}</h2><div><b>${esc(c.name)}</b> · ${esc(c.area)}</div><div class="small">${esc(c.ship==='Same as billing'?c.bill:c.ship)}</div></div>
+  return `<div class="sheet"><div class="sheet-h"><div><div class="sheet-brand"><img class="logo-light" src="${UI.asset('loopshift-commerce-lockup.svg')}" alt="LoopShift Commerce"><img class="logo-dark" src="${UI.asset('loopshift-commerce-lockup-white.svg')}" alt="LoopShift Commerce"><span class="sheet-kind">Picking sheet</span></div><h2>${o.id}</h2><div><b>${esc(c.name)}</b> · ${esc(c.area)}</div><div class="small">${esc(c.ship==='Same as billing'?c.bill:c.ship)}</div></div>
    <div class="sheet-meta"><div>Ordered <b>${UI.dt(o.ts)}</b></div><div>Lines <b>${o.lines.length}</b></div><div>Picker <b>${esc((o.pick&&o.pick.by)||'________')}</b></div>${o.note?`<div class="sheet-note">Note: ${esc(o.note)}</div>`:''}${!printOnly&&o.st==='Picking'?`<div>Checked <b>${done} of ${o.lines.length}</b></div>`:''}</div></div>
    <table class="t sheet-t"><thead><tr><th></th><th>Product</th><th>SKU</th><th class="r">Order qty</th><th class="r">Pack size</th><th>Unit</th><th>Selling unit</th><th class="r">Total qty</th><th class="r">Picked</th><th class="c">Verified</th></tr></thead><tbody>${lines}</tbody></table>
    <div class="sheet-f print-only"><span>Picked by ________________</span><span>Verified by ________________</span><span>Packed: ____ bags / boxes</span></div></div>`;
@@ -446,7 +446,7 @@ V.config=function(){
   <div class="card"><div class="card-h"><h2>${UI.icon('sparkles')} Claude API key</h2></div>
    <p class="small">With a key, uploaded photos are read by Claude (${esc(c.aiModel)}). The key is kept only in this browser's storage and sent only to Anthropic's API. Use a key with a spending limit, because anyone using this browser can use it.</p>
    <div class="toolbar"><input type="password" id="ai-key" placeholder="${key?'Key saved: ••••'+esc(key.slice(-4)):'sk-ant-…'}" autocomplete="off"><button class="btn primary" data-act="key-save">Save key</button>${key?'<button class="btn danger-ghost" data-act="key-clear">Remove key</button>':''}</div></div>
-  <div class="card"><div class="card-h"><h2>Demo data</h2></div><p class="small">All data is made up and stored in this browser. Refreshing rebuilds 120 days of history up to today.</p><button class="btn danger-ghost" data-act="reset-data">Refresh demo data</button></div></div>`;
+  ${E.isLive() ? (UI.liveDataCard ? UI.liveDataCard() : '') : `<div class="card"><div class="card-h"><h2>Demo data</h2></div><p class="small">All data is made up and stored in this browser. Refreshing rebuilds 120 days of history up to today.</p><button class="btn danger-ghost" data-act="reset-data">Refresh demo data</button></div>`}</div>`;
 };
 A['cfg-save']=f=>{ const d=UI.formData(f); const c=E.cfg(); const patch={};
   ['reviewDays','fastPct','mediumPct','safetyDays','reviewCycleDays','excessDays','risingFactor','minHistoryDays','confHigh','confLow','reservationHours','learnAuto','learnSimilar'].forEach(k=>{ const v=+d[k]; if(!isNaN(v)&&v!==c[k]) patch[k]=v; });
