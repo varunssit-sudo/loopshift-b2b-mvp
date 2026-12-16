@@ -81,7 +81,7 @@ A live TallyPrime connection, WhatsApp, marketing automation, automatic purchase
 
 ## Sign-in and the shared database
 
-Turned on by filling in `config.js` with a Supabase project's URL and its public *anon* key. With `config.js` empty the site is the plain demo.
+Turned on by filling in `config.js` with a Supabase project's URL and its public key (the publishable key `sb_publishable_...`, or the older *anon* key). With `config.js` empty the site is the plain demo.
 
 **How it works**
 
@@ -117,7 +117,7 @@ Not covered: every member of a business can read all of that business's data (th
 2. Open `supabase/schema.sql`, replace `you@example.com` with the owner's email, and run the whole file in the Supabase SQL Editor. It can be run again safely, and should be run again after an update that changes it.
 3. In Authentication, switch off **Confirm email** (Supabase's built-in mail only reaches the project's own team and 2 messages an hour; the join code is what proves someone belongs). Turn it back on once you add your own mail service under Authentication → SMTP.
 4. In Authentication → URL Configuration, set the Site URL to the site's address and add `<site address>**` to the Redirect URLs.
-5. Put the Project URL and the anon public key into `config.js`. Never put the service_role key in the site.
+5. Put the Project URL and the publishable key (or the older anon public key) into `config.js`. Never put the secret or service_role key in the site.
 
 **Limits worth knowing**
 
@@ -134,7 +134,7 @@ Not covered: every member of a business can read all of that business's data (th
 - `lab/index.html` – the lab supplies edition (same code, its own profile and sample data)
 - `editions/` – what differs per edition: names, examples, units, defaults, the Claude reading prompt
 - `data/` – sample data generators per edition (seeded, so the same day gives the same data)
-- `config.js` – Supabase project URL and anon key (empty = demo only)
+- `config.js` – Supabase project URL and publishable key (empty = demo only)
 - `cloud.js` – sign-in, businesses, team and join codes, saving to the database
 - `store-records.js` – turns the app's data into database rows and back, and works out what changed
 - `store-xlsx.js` – Excel download and loading a LoopShift Excel file
