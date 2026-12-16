@@ -30,7 +30,7 @@ create table if not exists public.app_settings (
   value text not null
 );
 insert into public.app_settings(key, value) values
-  ('first_admin_email', lower(btrim('you@example.com')))   -- YOUR EMAIL: replace you@example.com
+  ('first_admin_email', lower(btrim('varunssit@gmail.com')))   -- YOUR EMAIL: replace you@example.com
 on conflict (key) do update set value = excluded.value;
 
 create table if not exists public.app_admins (
