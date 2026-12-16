@@ -5,6 +5,6 @@
      supabaseAnonKey  the "anon public" key from the same page. It is meant to be public: the database's
                       access rules decide what each signed-in person can see. Never put the service_role key here. */
 window.LS_CONFIG = {
-  supabaseUrl: '',
+  supabaseUrl: 'https://uxzqfftvfuxuouixacxl.supabase.co',
   supabaseAnonKey: ''
 };
