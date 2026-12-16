@@ -20,7 +20,8 @@ const DEFAULT_CFG = {
   reservationHours:48,
   confHigh:0.85, confLow:0.6,                       // AI confidence bands
   learnOn:true, learnAuto:2, learnSimilar:80,       // handwriting learning: fixes before it links itself, % similarity
-  aiModel:'claude-opus-5-5'
+  aiModel:'claude-opus-5-5',
+  expiryWarnDays:30                                 // flag batches expiring within this many days
 };
 const DEFAULT_USERS = [
   {id:'U1',name:'Varun',role:'Owner'},
@@ -32,7 +33,7 @@ const DEFAULT_USERS = [
 E.ROLES = {
   'Owner':{desc:'Everything, including configuration and users',areas:['*']},
   'Sales desk':{desc:'Orders, customers, prices and the review queue',areas:['dashboard','orders','products','customers','inventory-view','reports']},
-  'Inventory manager':{desc:'Stock, adjustments, receipts and inventory intelligence',areas:['dashboard','products','inventory','intel','reports']},
+  'Inventory manager':{desc:'Stock, adjustments, receipts, purchase orders and inventory intelligence',areas:['dashboard','products','inventory','intel','reports','purchase']},
   'Warehouse':{desc:'Picking, verification, packing and dispatch',areas:['warehouse','inventory-view']},
   'Customer portal':{desc:'A customer browsing, ordering and uploading for their own account',areas:['portal']}
 };
@@ -49,7 +50,7 @@ function blankState(anchor){
 }
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(st)); }catch(e){ console.warn('save failed',e); } }
 E.save = save;
-function changed(){ return st.newOrderIds.length || Object.keys(st.orders).length || st.txns.length || Object.keys(st.prodOv).length || st.newProducts.length || Object.keys(st.custOv).length || Object.keys(st.special).length; }
+function changed(){ return st.newOrderIds.length || Object.keys(st.orders).length || st.txns.length || Object.keys(st.prodOv).length || st.newProducts.length || Object.keys(st.custOv).length || Object.keys(st.special).length || (st.vendors||[]).length || (st.pos||[]).length || Object.keys(st.specialPct||{}).length || Object.keys(st.custItems||{}).length; }
 
 E.load = function(){
   const today = LS.dayKey(new Date());
@@ -67,6 +68,7 @@ function build(){
   W = LS.generate(st.anchor);
   W.products = W.products.concat(st.newProducts.map(p=>Object.assign({},p)));
   W.products.forEach(p=>{ if(st.prodOv[p.sku]) Object.assign(p, st.prodOv[p.sku]); });
+  W.products.forEach(p=>{ if(p.isNew===false && p.shelf==null && LS.SHELF && LS.SHELF[p.cat]) p.shelf=LS.SHELF[p.cat]; if(p.isNew===false && p.cost==null && p.price) p.cost=Math.round(p.price*0.8*100)/100; }); // demo items: typical shelf life by category and a sample cost price
   W.customers = W.customers.concat(st.newCustomers.map(c=>Object.assign({},c)));
   W.customers.forEach(c=>{ if(st.custOv[c.id]) Object.assign(c, st.custOv[c.id]); });
   for(const cid in st.special){ W.special[cid]=W.special[cid]||{}; for(const sku in st.special[cid]){ const v=st.special[cid][sku]; if(v==null) delete W.special[cid][sku]; else W.special[cid][sku]=v; } }
@@ -76,6 +78,7 @@ function build(){
   W.orders.forEach(o=>{ omap[o.id] = st.orders[o.id] ? st.orders[o.id] : o; });
   st.newOrderIds.forEach(id=>{ omap[id]=st.orders[id]; });
   W.orders = Object.values(omap).sort((a,b)=>a.ts-b.ts);
+  W.orders.forEach(o=>{ if(!o.disp && o.seed && (o.st==='Delivered'||o.st==='Dispatched')) o.disp={ts:o.ts+5*36e5, vehicle:'', driver:'', invoice:'INV-'+o.id.slice(4), seed:true}; }); // sample orders: their invoice, so dues and documents work
   if(st.seq==null) st.seq = W.nextSeq;
   if(st.grn==null) st.grn = W.nextGrn;
   if(!st.users) st.users = DEFAULT_USERS.slice();
@@ -96,7 +99,8 @@ function dayOf(ts){ return Math.floor((ts - W.t0)/DAY); }
 function addToIndex(t){
   if(!bal[t.sku]){ bal[t.sku]={P:0,R:0}; bySku[t.sku]=[]; }
   bal[t.sku].P += t.dP; bal[t.sku].R += t.dR; bySku[t.sku].push(t);
-  if(t.type==='ISSUE' && t.dP<0){ const d=dayOf(t.ts); (demandIdx[t.sku]=demandIdx[t.sku]||{}); demandIdx[t.sku][d]=(demandIdx[t.sku][d]||0)-t.dP; }
+  const sold = t.type==='ISSUE' && t.dP<0 ? -t.dP : t.type==='SALE' ? (+t.q||0) : 0; // SALE: a sale recorded in Tally before LoopShift, demand only
+  if(sold>0){ const d=dayOf(t.ts); (demandIdx[t.sku]=demandIdx[t.sku]||{}); demandIdx[t.sku][d]=(demandIdx[t.sku][d]||0)+sold; }
 }
 function post(sku,type,dP,dR,ref,note,ts){
   const t = {id:W.txns.length+1, ts:ts||nowFn(), sku, type, dP, dR, ref:ref||'', note:note||'', by:user().name};
@@ -135,7 +139,7 @@ E.saveProduct = function(p, isNew){
     bal[np.sku]={P:0,R:0}; bySku[np.sku]=[];
     log('Added product', np.sku+' '+np.name, np.sku);
   } else {
-    const keep = ['name','hi','cat','aliases','packSize','packUnit','sellUnit','price','gst','active','lead','zone','base','floor'];
+    const keep = ['name','hi','cat','aliases','packSize','packUnit','sellUnit','price','gst','active','lead','zone','base','floor','hsn','brand','mfr','cost','img','shelf','group'];
     const ov = st.prodOv[p.sku] = st.prodOv[p.sku]||{};
     const before = pmap[p.sku];
     keep.forEach(k=>{ if(p[k]!==undefined){ ov[k]=p[k]; before[k]=p[k]; } });
@@ -147,11 +151,14 @@ E.saveProduct = function(p, isNew){
 E.saveCustomer = function(c, isNew){
   if(isNew){
     const id = 'C'+String(W.customers.length).padStart(3,'0');
+    if(!E.canCredit()){ c=Object.assign({}, c); delete c.credit; delete c.terms; }
     const nc = Object.assign({id, outstanding:0, active:true, portal:false, credit:50000, ship:'Same as billing'}, c, {id});
     st.newCustomers.push(nc); W.customers.push(Object.assign({},nc)); cmap[id]=W.customers[W.customers.length-1];
     log('Added customer', nc.name, id); save(); return id;
   }
-  const keep=['name','cat','contact','phone','email','gstin','area','bill','ship','credit','portal','active'];
+  const keep=['name','cat','contact','phone','email','gstin','area','bill','ship','credit','portal','active','tally','terms','disc'];
+  const was=cmap[c.id]; if(!was) throw new Error('Unknown customer');
+  if(((c.credit!==undefined && +c.credit!==+(was.credit||0)) || (c.terms!==undefined && E.termsDays(Object.assign({},was,{terms:c.terms}))!==E.termsDays(was))) && !E.canCredit()) throw new Error('Only the owner can change credit limits and payment terms');
   const ov = st.custOv[c.id] = st.custOv[c.id]||{};
   keep.forEach(k=>{ if(c[k]!==undefined){ ov[k]=c[k]; cmap[c.id][k]=c[k]; } });
   const nc = st.newCustomers.find(x=>x.id===c.id); if(nc) Object.assign(nc, ov);
@@ -174,6 +181,7 @@ E.checkFloor = checkFloor;
 E.setSpecial = function(cid, sku, price){
   checkFloor(sku, price);
   st.special[cid]=st.special[cid]||{}; st.special[cid][sku]= price==null?null:+price;
+  if(price!=null && st.specialPct && st.specialPct[cid]) delete st.specialPct[cid][sku];
   W.special[cid]=W.special[cid]||{};
   if(price==null) delete W.special[cid][sku]; else W.special[cid][sku]=+price;
   log(price==null?'Removed special price':'Set special price', (cmap[cid]||{}).name+' · '+sku+(price==null?'':' · ₹'+price), cid); save();
@@ -253,15 +261,7 @@ E.subsFor = function(sku){ const m={}; learnStore().filter(e=>e.kind==='replace'
 /* ---------------- pricing ---------------- */
 E.catDisc = ()=>Object.assign({}, LS.CAT_DISC, (st.cfg&&st.cfg.catDisc)||{});
 E.setCatDisc = (cat, pct)=>{ st.cfg.catDisc=Object.assign({}, st.cfg.catDisc||{}, {[cat]:+pct}); log('Changed category rate', cat+' '+(pct>0?'+':'')+pct+'%'); save(); };
-E.priceFor = function(cid, sku){
-  const p = pmap[sku], c = cmap[cid];
-  if(!p) return {price:0, source:'none', list:0};
-  const sp = W.special[cid] && W.special[cid][sku];
-  if(sp!=null) return {price:sp, source:'Special price', list:p.price};
-  const d = c ? (E.catDisc()[c.cat]||0) : 0;
-  if(d){ const cp=Math.round(p.price*(1+d/100)*100)/100, b=E.basePrice(sku); if(cp<b) return {price:b, source:'Minimum selling price', list:p.price}; return {price:cp, source:(d<0?'Category discount ':'Category rate +')+Math.abs(d)+'%', list:p.price}; }
-  return {price:p.price, source:'List price', list:p.price};
-};
+E.priceFor = function(cid, sku){ return priceFor2(cid, sku); };
 E.lineTotals = function(l){
   const taxable = l.q*l.price; const tax = taxable*l.gst/100;
   return {taxable, tax, total:taxable+tax};
@@ -359,6 +359,7 @@ E.createOrder = function(spec){
   const val = E.orderTotals(o).total;
   const cc = E.creditCheck(c.id, val);
   if(!cc.ok) o.creditFlag = 'Over credit limit by ₹'+Math.round(cc.over).toLocaleString('en-IN');
+  else { const rv=E.receivable(c.id); if(rv && rv.overdue>0) o.creditFlag = '₹'+Math.round(rv.overdue).toLocaleString('en-IN')+' overdue, oldest '+rv.oldestLate+' day'+(rv.oldestLate===1?'':'s')+' late'; }
   hist(o,'Created via '+chName(o.ch));
   persistOrder(o);
   log('Created order', o.id+' for '+c.name+' via '+chName(o.ch), o.id);
@@ -375,7 +376,754 @@ E.createOrder = function(spec){
   save();
   return o;
 };
-function chName(ch){ return ch==='staff'?'staff desk':ch==='portal'?'customer portal':ch==='handwritten'?'handwritten upload':ch; }
+/* ---------------- company profile (the wholesaler's own business) ----------------
+   Kept in settings (st.cfg.org and st.cfg.orgLogo), so it travels with the rest of the settings: in this browser,
+   in the Excel download and, with sign-in, in each business's own settings row. The logo is a small picture
+   stored as a data URL, kept under 30,000 characters so it fits one Excel cell. */
+const ORG_FIELDS = ['name','legal','tagline','addr1','addr2','city','state','pin','phones','email','website','gstin','pan','licences',
+  'bankName','bankAcc','bankIfsc','bankBranch','upi','invPrefix','poPrefix','terms','footer'];
+const GST_STATES = {'01':'Jammu and Kashmir','02':'Himachal Pradesh','03':'Punjab','04':'Chandigarh','05':'Uttarakhand','06':'Haryana','07':'Delhi','08':'Rajasthan','09':'Uttar Pradesh','10':'Bihar','11':'Sikkim','12':'Arunachal Pradesh','13':'Nagaland','14':'Manipur','15':'Mizoram','16':'Tripura','17':'Meghalaya','18':'Assam','19':'West Bengal','20':'Jharkhand','21':'Odisha','22':'Chhattisgarh','23':'Madhya Pradesh','24':'Gujarat','26':'Dadra and Nagar Haveli and Daman and Diu','27':'Maharashtra','29':'Karnataka','30':'Goa','31':'Lakshadweep','32':'Kerala','33':'Tamil Nadu','34':'Puducherry','35':'Andaman and Nicobar Islands','36':'Telangana','37':'Andhra Pradesh','38':'Ladakh','97':'Other Territory'};
+E.GST_STATES = GST_STATES;
+E.stateCode = name=>{ const n=String(name||'').trim().toLowerCase(); return Object.keys(GST_STATES).find(k=>GST_STATES[k].toLowerCase()===n)||''; };
+E.org = function(){
+  const c = st.cfg||{}, o = c.org||{};
+  const out = {name: c.company||DEFAULT_CFG.company, state: c.gstState||DEFAULT_CFG.gstState, invPrefix:'INV-'};
+  ORG_FIELDS.forEach(k=>{ if(o[k]!=null && o[k]!=='') out[k]=o[k]; });
+  out.logo = c.orgLogo||'';
+  const fromGstin = out.gstin && /^\d{2}/.test(out.gstin) ? out.gstin.slice(0,2) : '';
+  out.stateCode = fromGstin || E.stateCode(out.state);
+  if(fromGstin && GST_STATES[fromGstin]) out.state = GST_STATES[fromGstin];
+  out.phoneList = String(out.phones||'').split(/[,;\/\n]+/).map(s=>s.trim()).filter(Boolean);
+  out.isSet = !!(o.name || c.orgLogo);
+  return out;
+};
+E.setOrg = function(patch, logo){
+  const o = Object.assign({}, (st.cfg.org||{}));
+  ORG_FIELDS.forEach(k=>{ if(patch[k]!==undefined) o[k]=String(patch[k]==null?'':patch[k]).trim(); });
+  if(!o.name) throw new Error('Enter the company name');
+  if(o.gstin){ o.gstin=o.gstin.toUpperCase().replace(/\s+/g,''); if(!/^\d{2}[A-Z0-9]{13}$/.test(o.gstin)) throw new Error('GSTIN should be 15 letters and numbers, starting with the 2-digit state code'); if(!GST_STATES[o.gstin.slice(0,2)]) throw new Error('The first two digits of the GSTIN are not a state code'); }
+  if(o.pan){ o.pan=o.pan.toUpperCase(); if(!/^[A-Z]{5}\d{4}[A-Z]$/.test(o.pan)) throw new Error('PAN should look like ABCDE1234F'); }
+  if(o.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(o.email)) throw new Error('Check the email address');
+  if(o.website && !/^https?:\/\//i.test(o.website)) o.website='https://'+o.website;
+  if(o.pin && !/^\d{6}$/.test(o.pin)) throw new Error('PIN code should be 6 digits');
+  if(o.bankIfsc){ o.bankIfsc=o.bankIfsc.toUpperCase(); if(!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(o.bankIfsc)) throw new Error('IFSC should look like SBIN0001234'); }
+  if(o.invPrefix && !/^[A-Za-z0-9\/\-]{1,12}$/.test(o.invPrefix)) throw new Error('Invoice number prefix can use letters, numbers, - and /, up to 12 characters');
+  st.cfg.org = o;
+  if(logo!==undefined){
+    if(logo && (typeof logo!=='string' || !/^data:image\/(png|jpeg|webp|svg\+xml|gif);/.test(logo))) throw new Error('The logo must be a PNG, JPG, WebP or SVG picture');
+    if(logo && logo.length>30000) throw new Error('The logo is still too large after resizing. Try a simpler or smaller picture');
+    if(logo) st.cfg.orgLogo = logo; else delete st.cfg.orgLogo;
+  }
+  st.cfg.company = o.name;
+  log('Updated company profile', o.name+(logo!==undefined?(logo?' (logo changed)':' (logo removed)'):''));
+  save();
+  return E.org();
+};
+/* intra-state supply (same state code) is CGST + SGST, inter-state is IGST */
+E.placeOfSupply = function(o){
+  const c = cmap[o.cust]||{}; const g = String(c.gstin||'');
+  const code = /^\d{2}/.test(g) ? g.slice(0,2) : (c.stateCode || E.org().stateCode);
+  return {code, state: GST_STATES[code]||'', inter: !!code && code!==E.org().stateCode};
+};
+E.invoiceNo = o=> o.disp && o.disp.invoice ? o.disp.invoice : '';
+
+/* ---------------- bulk import: products, customers and sales orders from Tally ----------------
+   Every import is two steps. check*() reads the rows and returns, row by row, what would happen and what is wrong,
+   without changing anything. import*() then applies a checked plan in one batch with one save at the end. */
+const _saveNow = save; let saveHold = 0;
+save = function(){ if(saveHold) return; _saveNow(); };
+E.save = save;
+function batch(fn){ saveHold++; try{ return fn(); } finally { saveHold--; if(!saveHold){ intelCache=null; _saveNow(); } } }
+
+const yn = v=>{ const s=String(v==null?'':v).trim().toLowerCase(); if(s==='') return null; if(['yes','y','true','1','active'].includes(s)) return true; if(['no','n','false','0','inactive'].includes(s)) return false; return undefined; };
+const numv = v=>{ if(v==null || v==='') return null; if(typeof v==='number') return v; const s=String(v).replace(/[₹,\s]/g,'').replace(/^rs\.?/i,''); if(s==='') return null; const n=+s; return isNaN(n)?NaN:n; };
+const txt = v=>v==null?'':String(v).trim();
+E.IMPORT = {
+  products:[
+    {k:'sku', l:'SKU', req:true, h:'Unique product code. A SKU that already exists updates that product. Leave empty to number a new product from its item group\'s SKU prefix.', ex:'PKD-950'},
+    {k:'group', l:'Item group', h:'Name of an item group, from the Lists sheet. Its unit, GST, category and other details fill any empty column on this row.', list:'groups'},
+    {k:'name', l:'Product name', req:true, h:'Full name, with pack size.'},
+    {k:'cat', l:'Category', req:true, h:'Category code or name, from the Lists sheet.', list:'cats'},
+    {k:'sellUnit', l:'Selling unit', req:true, h:'How one unit is sold, for example bag, pack, tin or jar.', list:'units'},
+    {k:'packSize', l:'Pack size', req:true, n:true, h:'Quantity in one selling unit, for example 25.'},
+    {k:'packUnit', l:'Pack unit', req:true, h:'kg, g, L, ml or pc.', list:'packUnits'},
+    {k:'price', l:'Selling price (₹)', req:true, n:true, h:'List price of one selling unit, before GST. Customer prices start from it.'},
+    {k:'gst', l:'GST %', req:true, n:true, h:'0, 5, 12, 18 or 28.', list:'gst'},
+    {k:'cost', l:'Cost price (₹)', n:true, h:'What one selling unit costs you, before GST. Shown to staff only, for margins.'},
+    {k:'brand', l:'Brand', h:'For example Fortune or Borosil.'},
+    {k:'mfr', l:'Manufacturer', h:'Company that makes it.'},
+    {k:'img', l:'Image URL', h:'Optional https link to a picture. You can also upload pictures named by SKU on the import page.'},
+    {k:'hi', l:'Hindi name', h:'Helps the search and handwritten orders.'},
+    {k:'floor', l:'Minimum selling price (₹)', n:true, h:'Lowest price any customer can be charged. Empty means 88% of the list price.'},
+    {k:'hsn', l:'HSN code', h:'4, 6 or 8 digits. Printed on invoices.'},
+    {k:'aliases', l:'Other names', h:'Other names customers use, separated by ;'},
+    {k:'lead', l:'Supplier lead time (days)', n:true, h:'Used for reorder suggestions. Empty means 5.'},
+    {k:'zone', l:'Storage zone', h:'Where it is kept, for example Rack A.'},
+    {k:'shelf', l:'Shelf life (days)', n:true, h:'Days from receipt to expiry. Used when a batch has no expiry date. Empty means no expiry tracking.'},
+    {k:'opening', l:'Opening stock', n:true, h:'Stock in hand, in selling units. Only for new SKUs; recorded as an opening stock entry in inventory.'},
+    {k:'openBatch', l:'Opening stock batch no.', h:'Batch or lot number of the opening stock.'},
+    {k:'openExp', l:'Opening stock expiry date', h:'DD-MM-YYYY. Empty uses the as-of date plus the shelf life.'},
+    {k:'openDate', l:'Opening stock as of', h:'DD-MM-YYYY, the date the stock was counted. Empty means today.'},
+    {k:'active', l:'Active', yn:true, h:'Yes or No. Empty means Yes.', list:'yn'}
+  ],
+  groups:[
+    {k:'name', l:'Group name', req:true, h:'For example Basmati rice or Glassware. A name that already exists updates that group.'},
+    {k:'basis', l:'Grouped by', h:'The type or basis of the group, for example Product type, Brand, Category or Storage.'},
+    {k:'prefix', l:'SKU prefix', h:'New items in the group get the next number after this prefix, for example RIC-B gives RIC-B001.'},
+    {k:'cat', l:'Category', h:'Category code or name, from the Lists sheet.', list:'cats'},
+    {k:'sellUnit', l:'Selling unit', h:'For example bag, pack or jar.', list:'units'},
+    {k:'packSize', l:'Pack size', n:true, h:''},
+    {k:'packUnit', l:'Pack unit', h:'kg, g, L, ml or pc.', list:'packUnits'},
+    {k:'gst', l:'GST %', n:true, h:'0, 5, 12, 18 or 28.', list:'gst'},
+    {k:'hsn', l:'HSN code', h:'4, 6 or 8 digits.'},
+    {k:'brand', l:'Brand', h:''},
+    {k:'mfr', l:'Manufacturer', h:''},
+    {k:'shelf', l:'Shelf life (days)', n:true, h:''},
+    {k:'lead', l:'Supplier lead time (days)', n:true, h:''},
+    {k:'zone', l:'Storage zone', h:''},
+    {k:'note', l:'Description', h:''}
+  ],
+  customers:[
+    {k:'name', l:'Customer name', req:true, h:'Business name. A name or code that already exists updates that customer.'},
+    {k:'cat', l:'Customer type', req:true, h:'Sets the price category, from the Lists sheet.', list:'custTypes'},
+    {k:'phone', l:'Mobile number', req:true, h:'10-digit mobile number. +91 or a leading 0 is fine.'},
+    {k:'code', l:'Customer code', h:'Leave empty for a new customer. Use the code (for example C014) to update one.'},
+    {k:'contact', l:'Contact person', h:''},
+    {k:'email', l:'Email', h:''},
+    {k:'gstin', l:'GSTIN', h:'15 characters. Its first two digits decide CGST and SGST, or IGST, on invoices.'},
+    {k:'area', l:'Area', h:'Locality, used on delivery lists.'},
+    {k:'bill', l:'Billing address', h:''},
+    {k:'ship', l:'Shipping address', h:'Empty means same as billing.'},
+    {k:'credit', l:'Credit limit (₹)', n:true, h:'Most the customer can owe at once. Empty means ₹50,000. 0 means cash only.'},
+    {k:'terms', l:'Payment terms (days)', n:true, h:'Days to pay after delivery; sets each invoice\'s due date. 0 means due on delivery. Empty uses the usual terms for the customer type.'},
+    {k:'disc', l:'Discount % on all items', n:true, h:'Percent off each item\'s selling price for this customer, for example 5. Item prices set for the customer come first. Never below an item\'s minimum selling price.'},
+    {k:'opening', l:'Opening balance (₹)', n:true, h:'What a new customer owes today, for example the closing balance in Tally. Due from today, by the payment terms.'},
+    {k:'portal', l:'Portal access', yn:true, h:'Yes lets the customer order online. Empty means No.', list:'yn'},
+    {k:'tally', l:'Tally ledger name', h:'The party ledger name in Tally, if it differs. Used to match Tally orders.'},
+    {k:'active', l:'Active', yn:true, h:'Yes or No. Empty means Yes.', list:'yn'}
+  ],
+  orders:[
+    {k:'date', l:'Voucher date', req:true, h:'Date of the sales order or invoice in Tally, as DD-MM-YYYY.'},
+    {k:'voucher', l:'Voucher number', req:true, h:'Tally voucher number. Every row of the same voucher repeats it.'},
+    {k:'party', l:'Party name', req:true, h:'Customer name, customer code or Tally ledger name.'},
+    {k:'item', l:'Stock item', req:true, h:'SKU, product name or Tally stock item name.'},
+    {k:'qty', l:'Quantity', req:true, h:'Number of selling units. "10 bag" is fine. A quantity in kg or L is converted to packs.'},
+    {k:'rate', l:'Rate (₹)', h:'Price of one unit before GST. Empty means the customer\'s current price.'},
+    {k:'unit', l:'Unit', h:'Tally unit, if the quantity is not in selling units.'},
+    {k:'amount', l:'Amount (₹)', h:'Line value before GST. Used only when the rate is empty.'},
+    {k:'narration', l:'Narration', h:'Saved as the order note.'}
+  ]
+};
+E.importLists = function(){
+  return {cats: LS.CATS.map(c=>c.id+' · '+c.name), units:[...new Set(W.products.map(p=>p.sellUnit))].sort(), packUnits:['kg','g','L','ml','pc'],
+    gst:[0,5,12,18,28], custTypes:Object.keys(LS.CAT_DISC||{}), yn:['Yes','No'], groups:E.groups().map(g=>g.name)};
+};
+function catId(v){ const s=txt(v); if(!s) return ''; const id=s.split('·')[0].trim().toUpperCase(); const c=LS.CATS.find(c=>c.id===id) || LS.CATS.find(c=>c.name.toLowerCase()===s.toLowerCase()); return c?c.id:null; }
+function cleanPhone(v){ let s=txt(v).replace(/[\s\-()]/g,''); if(typeof v==='number') s=String(v); s=s.replace(/^\+?91(?=\d{10}$)/,'').replace(/^0(?=\d{10}$)/,''); return s; }
+
+E.checkProducts = function(rows){
+  const F=E.IMPORT.products, seen={}, out=[], taken={};
+  rows.forEach((r,i)=>{
+    const e=[], w=[], n=r._row||i+2;
+    let g=null; if(txt(r.group)){ g=E.groupByName(r.group); if(!g) e.push('Item group "'+txt(r.group)+'" does not exist. Add it on the Item groups page or the groups template first'); }
+    if(g){ r=Object.assign({}, r); GROUP_FILL.forEach(k=>{ if(txt(r[k])==='' && g[k]!=null && g[k]!=='') r[k]=g[k]; }); }
+    let sku=txt(r.sku).toUpperCase().replace(/\s+/g,'');
+    if(!sku && g && g.prefix){ sku=E.nextSku(g.id, taken); taken[sku]=1; w.push('New SKU '+sku+' from the item group'); }
+    F.forEach(f=>{ if(f.req && f.k!=='sku' && txt(r[f.k])==='') e.push(f.l+' is required'+(f.k!=='name'&&f.k!=='price'?' (or set it on the item group)':'')); });
+    if(!sku) e.push('SKU is required, unless the item group has a SKU prefix');
+    if(sku && !/^[A-Z0-9][A-Z0-9\-_/.]{0,29}$/.test(sku)) e.push('SKU can use letters, numbers, - _ / and ., up to 30 characters');
+    if(sku){ if(seen[sku]) e.push('SKU '+sku+' is also on row '+seen[sku]); else seen[sku]=n; }
+    const ex = sku && pmap[sku];
+    const p = {sku}; if(g) p.group=g.id;
+    if(txt(r.name)) p.name=txt(r.name);
+    if(txt(r.cat)){ const c=catId(r.cat); if(c) p.cat=c; else e.push('Category "'+txt(r.cat)+'" is not in the list'); }
+    if(txt(r.sellUnit)) p.sellUnit=txt(r.sellUnit).toLowerCase();
+    const pu=txt(r.packUnit); if(pu){ const m={kg:'kg',kgs:'kg',kilo:'kg',g:'g',gm:'g',gms:'g',gram:'g',l:'L',ltr:'L',litre:'L',liter:'L',ml:'ml',pc:'pc',pcs:'pc',piece:'pc',nos:'pc',no:'pc'}[pu.toLowerCase()]; if(m) p.packUnit=m; else e.push('Pack unit must be kg, g, L, ml or pc'); }
+    [['packSize','Pack size'],['price','Selling price'],['cost','Cost price'],['gst','GST %'],['floor','Minimum selling price'],['lead','Supplier lead time'],['opening','Opening stock'],['shelf','Shelf life']].forEach(([k,l])=>{
+      const v=numv(r[k]); if(v===null) return; if(isNaN(v)) e.push(l+' must be a number'); else if(v<0) e.push(l+' cannot be negative'); else p[k]=v; });
+    if(p.packSize===0) e.push('Pack size must be more than zero');
+    if(p.price===0) e.push('Selling price must be more than zero');
+    ['brand','mfr'].forEach(k=>{ if(txt(r[k])) p[k]=txt(r[k]).slice(0,80); });
+    if(txt(r.img)){ const u=txt(r.img); if(/^https:\/\/[^\s"'<>]+$/i.test(u) && u.length<=1000) p.img=u; else e.push('Image URL must be an https link'); }
+    if(p.gst!=null && ![0,5,12,18,28].includes(p.gst)) e.push('GST % must be 0, 5, 12, 18 or 28');
+    const price = p.price!=null?p.price:(ex&&ex.price);
+    const cst=p.cost!=null?p.cost:(ex&&ex.cost); if(cst && price && cst>price) w.push('Cost price is above the selling price');
+    if(p.floor!=null && p.floor>0 && price && p.floor>price) e.push('Minimum selling price is above the selling price');
+    if(p.floor===0) delete p.floor;
+    if(txt(r.hi)) p.hi=txt(r.hi);
+    if(txt(r.hsn)){ const h=txt(r.hsn).replace(/\s+/g,''); if(/^\d{4}(\d{2}){0,2}$/.test(h)) p.hsn=h; else e.push('HSN code should be 4, 6 or 8 digits'); }
+    if(txt(r.aliases)) p.aliases=txt(r.aliases).split(/[;|]+/).map(s=>s.trim()).filter(Boolean);
+    if(txt(r.zone)) p.zone=txt(r.zone);
+    const a=yn(r.active); if(a===undefined) e.push('Active must be Yes or No'); else if(a!==null) p.active=a;
+    if(p.shelf!=null && (p.shelf%1 || p.shelf>3650)) e.push('Shelf life must be whole days, up to 3650');
+    if(txt(r.openBatch)) p.openBatch=txt(r.openBatch).slice(0,40);
+    ['openExp','openDate'].forEach(k=>{ if(txt(r[k])!==''){ const d=parseDate(r[k]); if(d==null) e.push((k==='openExp'?'Opening stock expiry date':'Opening stock as-of date')+' "'+txt(r[k])+'" is not a date. Use DD-MM-YYYY'); else p[k]=d; } });
+    if(p.openDate!=null && p.openDate>nowFn()) e.push('The opening stock as-of date is in the future');
+    if((p.openBatch||p.openExp!=null||p.openDate!=null) && !(p.opening>0)) w.push('Batch, expiry and as-of date are used only with an opening stock quantity');
+    if(p.openExp!=null && p.openExp<E.today0()) w.push('The opening stock has already expired');
+    if(p.opening!=null && ex){ w.push('Opening stock is only for new products, so it is ignored. Use Adjustments and receipts for this SKU'); ['opening','openBatch','openExp','openDate'].forEach(k=>delete p[k]); }
+    if(ex && p.floor==null && p.price!=null && ex.floor && ex.floor>p.price) e.push('The new selling price is below this product\'s minimum selling price of ₹'+ex.floor);
+    out.push({n, key:sku||'(no SKU)', label:p.name||(ex&&ex.name)||'', action: ex?'update':'new', errors:e, warnings:w, item:p});
+  });
+  return summary(out);
+};
+E.importProducts = function(plan){
+  let made=0, upd=0, stock=0;
+  batch(()=>{ plan.rows.filter(r=>!r.errors.length).forEach(r=>{
+    const p=Object.assign({}, r.item); const open=p.opening, ob={batch:p.openBatch, exp:p.openExp, date:p.openDate}; ['opening','openBatch','openExp','openDate'].forEach(k=>delete p[k]);
+    if(r.action==='new'){
+      E.saveProduct(Object.assign({hi:'', aliases:[], lead:5, zone:'Rack A', active:true, base:p.name}, p), true); made++;
+      if(open>0){ E.addOpening(p.sku, open, Object.assign(ob,{ref:'IMPORT', note:'Opening stock from bulk import'})); stock++; }
+    } else { E.saveProduct(p,false); upd++; }
+  }); log('Bulk imported products', made+' added, '+upd+' updated'+(stock?', opening stock for '+stock:'')); });
+  return {made, upd, stock};
+};
+
+E.setProductImage = function(sku, img){
+  if(!pmap[sku]) throw new Error('Unknown product '+sku);
+  if(img && !(/^data:image\/(png|jpeg|webp|gif|svg\+xml);/.test(img) || /^https:\/\//i.test(img))) throw new Error('Not a picture');
+  if(img && img.length>30000) throw new Error('The picture is too large');
+  E.saveProduct({sku, img:img||''}, false);
+};
+E.setProductImages = function(list){ batch(()=>{ list.forEach(x=>E.setProductImage(x.sku, x.img)); log('Uploaded product pictures', list.length+' products'); }); };
+E.checkCustomers = function(rows){
+  const seen={}, out=[], types=Object.keys(LS.CAT_DISC||{});
+  const byName = {}; W.customers.forEach(c=>{ byName[norm(c.name)]=c; });
+  rows.forEach((r,i)=>{
+    const e=[], w=[], n=r._row||i+2;
+    E.IMPORT.customers.forEach(f=>{ if(f.req && txt(r[f.k])==='') e.push(f.l+' is required'); });
+    const code=txt(r.code).toUpperCase();
+    let ex=null;
+    if(code){ ex=cmap[code]; if(!ex) e.push('No customer has the code '+code+'. Leave the code empty to add a new customer'); }
+    if(!ex && txt(r.name)) ex=byName[norm(r.name)]||null;
+    if(ex && ex.id==='C000') e.push('The walk-in customer cannot be changed by import');
+    const c = {};
+    if(txt(r.name)){ c.name=txt(r.name); const k=norm(c.name); if(seen[k]) e.push('This customer is also on row '+seen[k]); else seen[k]=n; }
+    if(txt(r.cat)){ const t=types.find(x=>x.toLowerCase()===txt(r.cat).toLowerCase()); if(t) c.cat=t; else e.push('Customer type must be one of: '+types.join(', ')); }
+    if(txt(r.phone)!==''){ const ph=cleanPhone(r.phone); if(/^[6-9]\d{9}$/.test(ph)) c.phone=ph; else if(/^\d{10,12}$/.test(ph)){ c.phone=ph; w.push('Phone '+ph+' does not look like a mobile number'); } else e.push('Mobile number should be 10 digits'); }
+    ['contact','area','bill','tally'].forEach(k=>{ if(txt(r[k])) c[k]=txt(r[k]); });
+    if(txt(r.ship)) c.ship=txt(r.ship);
+    if(txt(r.email)){ if(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(txt(r.email))) c.email=txt(r.email); else e.push('Email "'+txt(r.email)+'" is not valid'); }
+    if(txt(r.gstin)){ const g=txt(r.gstin).toUpperCase().replace(/\s+/g,''); if(/^\d{2}[A-Z0-9]{13}$/.test(g) && GST_STATES[g.slice(0,2)]) c.gstin=g; else e.push('GSTIN should be 15 characters starting with a 2-digit state code'); }
+    const cr=numv(r.credit); if(cr!==null){ if(isNaN(cr)||cr<0) e.push('Credit limit must be a number, 0 or more'); else c.credit=cr; }
+    const dc=numv(r.disc); if(dc!==null){ if(isNaN(dc)||dc<0||dc>90) e.push('Discount % must be between 0 and 90'); else c.disc=dc||null; }
+    const tm=numv(r.terms); if(tm!==null){ if(isNaN(tm)||tm<0||tm>365||tm!==Math.round(tm)) e.push('Payment terms must be whole days from 0 to 365'); else c.terms=tm; }
+    const ob=numv(r.opening); if(ob!==null){ if(isNaN(ob)) e.push('Opening balance must be a number'); else if(ex) w.push('Opening balance is only for new customers, so it is ignored. Record payments on the customer page'); else if(ob!==0){ c.outstanding=r2(ob); c.openingAt=nowFn(); } }
+    const po=yn(r.portal); if(po===undefined) e.push('Portal access must be Yes or No'); else if(po!==null) c.portal=po;
+    const a=yn(r.active); if(a===undefined) e.push('Active must be Yes or No'); else if(a!==null) c.active=a;
+    if(ex && !code) w.push('Updates the existing customer '+ex.id+' with the same name');
+    if(!E.canCredit() && (c.credit!=null || c.terms!=null) && (!ex || (c.credit!=null && +c.credit!==+(ex.credit||0)) || (c.terms!=null && E.termsDays(Object.assign({},ex,{terms:c.terms}))!==E.termsDays(ex)))) e.push('Only the owner can set credit limits and payment terms. Clear those two columns, or ask the owner to import this file');
+    out.push({n, key: ex?ex.id:'New', label:c.name||(ex&&ex.name)||'', action: ex?'update':'new', id: ex&&ex.id, errors:e, warnings:w, item:c});
+  });
+  return summary(out);
+};
+E.importCustomers = function(plan){
+  let made=0, upd=0;
+  batch(()=>{ plan.rows.filter(r=>!r.errors.length).forEach(r=>{
+    if(r.action==='new'){ E.saveCustomer(Object.assign({contact:'',phone:'',email:'',gstin:'',area:'',bill:'',ship:'Same as billing',credit:50000,portal:false,active:true}, r.item), true); made++; }
+    else { E.saveCustomer(Object.assign({id:r.id}, r.item), false); upd++; }
+  }); log('Bulk imported customers', made+' added, '+upd+' updated'); });
+  return {made, upd};
+};
+
+/* dates: DD-MM-YYYY, DD/MM/YY, YYYY-MM-DD, YYYYMMDD (Tally XML), 1-Apr-2025 (Tally reports), Excel dates */
+const MON={jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11};
+function parseDate(v){
+  if(v instanceof Date && !isNaN(v)) return new Date(v.getUTCFullYear(), v.getUTCMonth(), v.getUTCDate(), 12).getTime();
+  if(typeof v==='number' && v>1e11) return v; // already a time stamp
+  if(typeof v==='number' && v>20000 && v<80000){ const d=new Date(Date.UTC(1899,11,30)+v*864e5); return new Date(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),12).getTime(); } // Excel serial date
+  const s=txt(v); let m, y, mo, d;
+  if((m=/^(\d{4})(\d{2})(\d{2})$/.exec(s))){ y=+m[1]; mo=+m[2]-1; d=+m[3]; }
+  else if((m=/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/.exec(s))){ y=+m[1]; mo=+m[2]-1; d=+m[3]; }
+  else if((m=/^(\d{1,2})[-\/. ](\d{1,2})[-\/. ](\d{2,4})$/.exec(s))){ d=+m[1]; mo=+m[2]-1; y=+m[3]; }
+  else if((m=/^(\d{1,2})[-\/ ]([A-Za-z]{3})[A-Za-z]*[-\/ ,]+(\d{2,4})$/.exec(s))){ d=+m[1]; mo=MON[m[2].toLowerCase()]; y=+m[3]; }
+  else return null;
+  if(y<100) y+=2000;
+  if(mo==null || mo<0 || mo>11 || d<1 || d>31) return null;
+  const t=new Date(y,mo,d,12); if(t.getMonth()!==mo) return null; return t.getTime();
+}
+E.parseDate = parseDate;
+/* "10 bag", "10 bag = 250 kg", "120.00/bag" */
+function qtyUnit(v){ if(typeof v==='number') return {q:v, u:''}; const m=/(-?[\d,]*\.?\d+)\s*([A-Za-z.]*)/.exec(txt(v)); return m?{q:Math.abs(+m[1].replace(/,/g,'')), u:m[2].replace(/\.$/,'').toLowerCase()}:{q:NaN,u:''}; }
+E.qtyUnit = qtyUnit;
+const UNIT_EQ={kg:'kg',kgs:'kg',kilo:'kg',kilogram:'kg',g:'g',gm:'g',gms:'g',gram:'g',grams:'g',l:'L',ltr:'L',ltrs:'L',litre:'L',liter:'L',litres:'L',ml:'ml',mls:'ml'};
+function findCustomer(v){
+  const s=txt(v); if(!s) return null; if(cmap[s.toUpperCase()]) return cmap[s.toUpperCase()];
+  const k=norm(s); return W.customers.find(c=>norm(c.name)===k) || W.customers.find(c=>c.tally && norm(c.tally)===k) || null;
+}
+function findProduct(v){
+  const s=txt(v); if(!s) return {p:null};
+  const sku=s.toUpperCase().replace(/\s+/g,''); if(pmap[sku]) return {p:pmap[sku]};
+  const k=norm(s);
+  const exact = W.products.find(p=>norm(p.name)===k) || W.products.find(p=>(p.aliases||[]).some(a=>norm(a)===k)) || W.products.find(p=>p.hi && norm(p.hi)===k);
+  if(exact) return {p:exact};
+  const m=E.match(s,2); if(m[0] && m[0].score>=0.8 && (!m[1] || m[0].score-m[1].score>=0.15)) return {p:pmap[m[0].sku], guess:true};
+  return {p:null, sugg: m[0] && pmap[m[0].sku]};
+}
+const tallyRef = vno=>'Tally '+vno;
+E.checkOrders = function(rows, mode){
+  mode = mode==='history'?'history':'open';
+  const groups=new Map(), out=[], done=new Set(W.orders.filter(o=>o.tally).map(o=>o.tally));
+  let last={};
+  rows.forEach((r,i)=>{
+    // Tally reports often show date, number and party only on a voucher's first row
+    const g={date:txt(r.date)!==''?r.date:last.date, voucher:txt(r.voucher)||last.voucher, party:txt(r.party)||last.party};
+    if(txt(r.voucher)) last=g; else if(txt(r.item)) last=g;
+    const vno=txt(g.voucher), key=vno||('row '+(r._row||i+2));
+    if(!groups.has(key)) groups.set(key,{vno, date:g.date, party:g.party, narration:txt(r.narration), lines:[], rows:[]});
+    const G=groups.get(key); G.rows.push(r._row||i+2); if(txt(r.narration)&&!G.narration) G.narration=txt(r.narration);
+    if(txt(g.party) && txt(G.party) && norm(g.party)!==norm(G.party)) G.partyClash=txt(g.party);
+    G.lines.push({r, n:r._row||i+2});
+  });
+  const now=nowFn();
+  groups.forEach(G=>{
+    const e=[], w=[];
+    if(!G.vno) e.push('Voucher number is required');
+    const ts=parseDate(G.date);
+    if(txt(G.date)==='') e.push('Voucher date is required'); else if(ts==null) e.push('Voucher date "'+txt(G.date)+'" is not a date. Use DD-MM-YYYY');
+    else if(ts>now+864e5) e.push('Voucher date is in the future');
+    if(G.partyClash) e.push('Rows of this voucher name two parties: '+txt(G.party)+' and '+G.partyClash);
+    const c=findCustomer(G.party);
+    if(!txt(G.party)) e.push('Party name is required'); else if(!c) e.push('No customer matches "'+txt(G.party)+'". Import the customer first, or put this name in its Tally ledger name');
+    else if(!c.active) e.push(c.name+' is inactive');
+    if(G.vno && done.has(G.vno)) w.push('Voucher '+G.vno+' was imported before, so it is skipped');
+    const lines=[];
+    G.lines.forEach(({r,n})=>{
+      const pre='Row '+n+': ';
+      if(!txt(r.item)) { if(txt(r.qty)!=='' || txt(r.rate)!=='') e.push(pre+'Stock item is required'); return; }
+      const f=findProduct(r.item);
+      if(!f.p){ e.push(pre+'No product matches "'+txt(r.item)+'"'+(f.sugg?'. Did you mean '+f.sugg.sku+' '+f.sugg.name+'?':'')); return; }
+      const p=f.p; if(f.guess) w.push(pre+'"'+txt(r.item)+'" was matched to '+p.sku+' '+p.name+'. Check it');
+      if(!p.active) e.push(pre+p.name+' is inactive');
+      const qu=qtyUnit(r.qty); let q=qu.q, unit=(txt(r.unit)||qu.u||'').toLowerCase();
+      if(txt(r.qty)===''){ e.push(pre+'Quantity is required'); return; }
+      if(!(q>0)){ e.push(pre+'Quantity must be a number more than zero'); return; }
+      let rate=null; const rr=txt(r.rate);
+      if(rr!==''){ const ru=qtyUnit(String(r.rate).split('/')[0]); rate=ru.q; if(isNaN(rate)||rate<=0){ e.push(pre+'Rate must be a number more than zero'); return; } const rper=(String(r.rate).split('/')[1]||'').trim().toLowerCase(); if(rper && !unit) unit=rper; }
+      else if(numv(r.amount)>0) rate=Math.round(numv(r.amount)/q*100)/100;
+      const eq=UNIT_EQ[unit];
+      if(eq && eq===p.packUnit && p.sellUnit!==p.packUnit && p.packSize>0 && !(p.sellUnit==='kg'||p.sellUnit==='g')){
+        const q2=Math.round(q/p.packSize*1000)/1000; w.push(pre+'Converted '+q+' '+unit+' to '+q2+' '+p.sellUnit+(q2===1?'':'s')+' of '+p.packSize+' '+p.packUnit);
+        if(rate!=null && rr!=='') rate=Math.round(rate*p.packSize*100)/100; q=q2;
+      } else if(eq && eq!==p.packUnit){ e.push(pre+'The quantity is in '+unit+' but '+p.name+' is sold in '+p.packSize+' '+p.packUnit+' '+p.sellUnit+'s'); return; }
+      if(rate!=null && c){ const b=E.basePrice(p.sku); if(rate<b){ if(mode==='open') e.push(pre+'Rate ₹'+rate+' is below the minimum selling price of ₹'+b+' for '+p.name); else w.push(pre+'Rate ₹'+rate+' is below today\'s minimum selling price of ₹'+b); } }
+      lines.push({sku:p.sku, q, rate, n});
+    });
+    if(!lines.length && !e.length) e.push('No item lines found for this voucher');
+    const val = lines.reduce((s,l)=>s+l.q*(l.rate!=null?l.rate:(c?E.priceFor(c.id,l.sku).price:0)),0);
+    out.push({n:G.rows[0], rows:G.rows, key:G.vno||'(no number)', label:(c?c.name:txt(G.party)), date:ts, action: done.has(G.vno)?'skip':'new', errors:e, warnings:w,
+      item:{vno:G.vno, ts, cust:c&&c.id, narration:G.narration, lines}, value:val});
+  });
+  const s=summary(out); s.mode=mode; return s;
+};
+E.importOrders = function(plan){
+  const mode=plan.mode, made=[];
+  batch(()=>{ plan.rows.filter(r=>!r.errors.length && r.action!=='skip').forEach(r=>{
+    const it=r.item, c=cmap[it.cust];
+    if(W.orders.some(o=>o.tally===it.vno)) return;
+    const lines=it.lines.map(l=>({sku:l.sku, q:l.q, price: l.rate!=null?l.rate:E.priceFor(c.id,l.sku).price, gst:pmap[l.sku].gst, src: l.rate!=null?'Tally rate':E.priceFor(c.id,l.sku).source}));
+    const merged=[]; lines.forEach(l=>{ const x=merged.find(m=>m.sku===l.sku&&m.price===l.price); if(x) x.q=Math.round((x.q+l.q)*1000)/1000; else merged.push(l); });
+    const o={id:nextId(), cust:c.id, ch:'tally', ts:it.ts, lines:merged, st:'Draft', note:it.narration||'', ref:tallyRef(it.vno), tally:it.vno, by:user().name, hist:[]};
+    hist(o,'Imported from Tally voucher '+it.vno+' dated '+new Date(it.ts).toLocaleDateString('en-IN'));
+    persistOrder(o);
+    if(mode==='history'){
+      o.st='Delivered'; o.deliveredAt=it.ts; o.lines.forEach(l=>{ l.ship=l.q; l.res=0; });
+      o.disp={ts:it.ts, vehicle:'Recorded in Tally', driver:'', invoice:it.vno};
+      o.lines.forEach(l=>{ const t={id:W.txns.length+1, ts:it.ts, sku:l.sku, type:'SALE', dP:0, dR:0, q:l.q, ref:o.id, note:'Sold in Tally, voucher '+it.vno+' (history only, stock unchanged)', by:user().name}; W.txns.push(t); st.txns.push(t); addToIndex(t); });
+      hist(o,'Recorded as delivered in Tally. Stock was not changed');
+    } else {
+      const cc=E.creditCheck(c.id, E.orderTotals(o).total);
+      if(!cc.ok) o.creditFlag='Over credit limit by ₹'+Math.round(cc.over).toLocaleString('en-IN');
+      if(!cc.ok && E.cfg().creditCheck==='block'){ o.st='Pending approval'; hist(o,'Held for approval: over credit limit'); }
+      else confirm(o);
+    }
+    made.push(o.id);
+  }); log('Imported orders from Tally', made.length+' '+(mode==='history'?'completed (history)':'open')+' orders'); });
+  return {made};
+};
+function summary(rows){
+  const bad=rows.filter(r=>r.errors.length).length;
+  return {rows, total:rows.length, bad, ok:rows.length-bad, fresh:rows.filter(r=>!r.errors.length&&r.action==='new').length,
+    upd:rows.filter(r=>!r.errors.length&&r.action==='update').length, skip:rows.filter(r=>r.action==='skip').length, warn:rows.filter(r=>r.warnings.length).length};
+}
+
+/* ---------------- payment terms, invoices, payments and overdue amounts ----------------
+   Each customer has a credit limit (0 = cash only) and payment terms in days (0 = due on delivery).
+   Dispatch makes the invoice and stores its due date. The balance owed (outstanding) is matched to the newest
+   invoices first, so the unpaid part of each invoice, and how late it is, can be shown and used for reminders. */
+const TERMS_DEFAULT = {'Walk-in':0,'Restaurant':15,'Hotel':30,'Caterer':7,'Institution':30,'Retailer':15,'CBSE school':30,'ICSE school':30,'Govt school':45,'Junior college':30,'Coaching centre':15};
+E.TERMS = [[0,'Due on delivery'],[7,'7 days'],[15,'15 days'],[21,'21 days'],[30,'30 days'],[45,'45 days'],[60,'60 days'],[90,'90 days']];
+E.termsDays = c=>{ if(!c) return 0; if(c.terms!=null && c.terms!=='' && !isNaN(+c.terms)) return +c.terms; if(!c.credit) return 0; const d=TERMS_DEFAULT[c.cat]; return d!=null?d:15; };
+E.termsLabel = d=> +d===0 ? 'Due on delivery' : (+d)+' days';
+E.canCredit = ()=>{ const r=E.ROLES[st.session.role]; return !!r && (r.areas.includes('*') || r.areas.includes('credit')); };
+const endOfDay = ts=>{ const d=new Date(ts); d.setHours(23,59,59,999); return d.getTime(); };
+E.dueDate = (ts, days)=>endOfDay(ts + (+days||0)*DAY);
+const r2 = n=>Math.round(n*100)/100;
+E.receivable = function(cid, at){
+  const c=cmap[cid]; if(!c) return null;
+  const now=at||nowFn(), t=E.termsDays(c);
+  let left=r2(c.outstanding||0);
+  const inv=W.orders.filter(o=>o.cust===cid && o.disp && o.st!=='Cancelled').map(o=>({id:o.id, no:o.disp.invoice||o.id, date:o.disp.ts, due:o.disp.due||E.dueDate(o.disp.ts, o.disp.terms!=null?o.disp.terms:t), amount:r2(E.orderTotals(o).total)})).sort((a,b)=>b.date-a.date);
+  inv.forEach(i=>{ i.open=Math.max(0, Math.min(left, i.amount)); left=r2(left-i.open); });
+  const items=inv.filter(i=>i.open>0.004);
+  if(left>0.004){ const at0=c.openingAt||W.t0; items.push({id:'', no:'Opening balance', date:at0, due:E.dueDate(at0,t), amount:left, open:left, opening:true}); }
+  const d0=new Date(now); d0.setHours(0,0,0,0);
+  items.forEach(i=>{ i.late=Math.max(0, Math.ceil((d0.getTime()-i.due)/DAY)); i.overdue=i.due<d0.getTime(); i.daysToDue=Math.ceil((i.due-now)/DAY); });
+  items.sort((a,b)=>a.due-b.due);
+  const b={current:0,d30:0,d60:0,d90:0,d90p:0};
+  items.forEach(i=>{ if(!i.overdue) b.current+=i.open; else if(i.late<=30) b.d30+=i.open; else if(i.late<=60) b.d60+=i.open; else if(i.late<=90) b.d90+=i.open; else b.d90p+=i.open; });
+  const overdue=r2(items.filter(i=>i.overdue).reduce((s,i)=>s+i.open,0));
+  const dueWeek=r2(items.filter(i=>!i.overdue && i.daysToDue<=7).reduce((s,i)=>s+i.open,0));
+  const first=items.find(i=>i.overdue);
+  return {c, terms:t, outstanding:r2(c.outstanding||0), advance: c.outstanding<0?r2(-c.outstanding):0, items, overdue, dueWeek, buckets:b,
+    oldestLate: first?first.late:0, nextDue: (items.find(i=>!i.overdue)||{}).due||null, limit:c.credit||0,
+    headroom: c.credit? r2(c.credit-(c.outstanding||0)) : 0, payments:(c.payments||[]).slice().sort((a,b)=>b.ts-a.ts)};
+};
+E.receivables = at=>W.customers.filter(c=>c.id!=='C000').map(c=>E.receivable(c.id, at));
+E.PAY_MODES = ['UPI','NEFT / RTGS / IMPS','Cheque','Cash','Card','Adjustment'];
+E.recordPayment = function(cid, p){
+  const c=cmap[cid]; if(!c || cid==='C000') throw new Error('Choose a customer');
+  const amt=r2(+p.amount); if(!(amt>0)) throw new Error('Enter the amount received');
+  const ts=p.date?parseDate(p.date):nowFn(); if(ts==null) throw new Error('Check the date');
+  if(ts>nowFn()+DAY) throw new Error('The payment date is in the future');
+  const mode=E.PAY_MODES.includes(p.mode)?p.mode:'UPI';
+  const pay={id:'PAY-'+(st.paySeq=(st.paySeq||5001)+1), ts, amount:amt, mode, ref:txt(p.ref).slice(0,60), note:txt(p.note).slice(0,200), by:user().name};
+  c.payments=(c.payments||[]).concat([pay]); c.outstanding=r2((c.outstanding||0)-amt);
+  const ov=st.custOv[cid]=st.custOv[cid]||{}; ov.payments=c.payments; ov.outstanding=c.outstanding;
+  const nc=st.newCustomers.find(x=>x.id===cid); if(nc){ nc.payments=c.payments; nc.outstanding=c.outstanding; }
+  log('Recorded payment', '₹'+amt.toLocaleString('en-IN')+' from '+c.name+' by '+mode+(pay.ref?' ('+pay.ref+')':''), cid);
+  save(); return pay;
+};
+E.creditInfo = function(cid, value){
+  const r=E.receivable(cid); if(!r) return null; const cc=E.creditCheck(cid, value||0);
+  return Object.assign({}, cc, {terms:r.terms, overdue:r.overdue, oldestLate:r.oldestLate, outstanding:r.outstanding});
+};
+
+/* ---------------- item groups ----------------
+   Kept in st.cfg.groups, so they travel with the configuration (and the per-business 'cfg' setting on the sign-in branch).
+   A group fills empty details of items made in it and can number their SKUs. */
+const GROUP_FILL = ['cat','sellUnit','packSize','packUnit','gst','hsn','brand','mfr','shelf','lead','zone'];
+E.GROUP_FILL = GROUP_FILL;
+E.groups = ()=>(st.cfg.groups||[]).slice();
+E.group = id=>(st.cfg.groups||[]).find(g=>g.id===id)||null;
+E.groupByName = v=>{ const k=norm(txt(v)); return (st.cfg.groups||[]).find(g=>norm(g.name)===k || g.id===txt(v))||null; };
+E.groupCount = id=>W.products.filter(p=>p.group===id).length;
+function cleanGroup(g){
+  const o={name:txt(g.name).slice(0,60)};
+  if(!o.name) throw new Error('Give the group a name');
+  ['basis','hsn','brand','mfr','zone','note','sellUnit'].forEach(k=>{ if(txt(g[k])) o[k]=txt(g[k]).slice(0, k==='note'?200:60); });
+  if(o.sellUnit) o.sellUnit=o.sellUnit.toLowerCase();
+  if(txt(g.prefix)){ o.prefix=txt(g.prefix).toUpperCase().replace(/\s+/g,''); if(!/^[A-Z0-9][A-Z0-9\-_/.]{0,19}$/.test(o.prefix)) throw new Error('SKU prefix can use letters, numbers, - _ / and ., up to 20 characters'); }
+  if(txt(g.cat)){ const c=catId(g.cat); if(!c) throw new Error('Category "'+txt(g.cat)+'" is not in the list'); o.cat=c; }
+  if(txt(g.packUnit)){ const m={kg:'kg',g:'g',l:'L',ml:'ml',pc:'pc'}[txt(g.packUnit).toLowerCase()]; if(!m) throw new Error('Pack unit must be kg, g, L, ml or pc'); o.packUnit=m; }
+  [['packSize','Pack size'],['gst','GST %'],['shelf','Shelf life'],['lead','Lead time']].forEach(([k,l])=>{ const v=numv(g[k]); if(v===null) return; if(isNaN(v)||v<0) throw new Error(l+' must be a number, 0 or more'); o[k]=v; });
+  if(o.gst!=null && ![0,5,12,18,28].includes(o.gst)) throw new Error('GST % must be 0, 5, 12, 18 or 28');
+  if(o.hsn && !/^\d{4}(\d{2}){0,2}$/.test(o.hsn)) throw new Error('HSN code should be 4, 6 or 8 digits');
+  if(o.packSize===0) delete o.packSize;
+  return o;
+}
+E.saveGroup = function(g, id){
+  const list = st.cfg.groups = (st.cfg.groups||[]).slice();
+  const o = cleanGroup(g);
+  const dup = list.find(x=>norm(x.name)===norm(o.name) && x.id!==id); if(dup) throw new Error('There is already a group called '+dup.name);
+  if(o.prefix){ const pd=list.find(x=>x.prefix===o.prefix && x.id!==id); if(pd) throw new Error('The group '+pd.name+' already uses the SKU prefix '+o.prefix); }
+  if(id){ const i=list.findIndex(x=>x.id===id); if(i<0) throw new Error('Unknown group'); list[i]=Object.assign({id}, o); log('Edited item group', o.name); }
+  else { st.groupSeq=(st.groupSeq||0)+1; id='G'+String(st.groupSeq).padStart(3,'0'); while(list.some(x=>x.id===id)){ st.groupSeq++; id='G'+String(st.groupSeq).padStart(3,'0'); } list.push(Object.assign({id}, o)); log('Added item group', o.name); }
+  save(); return id;
+};
+E.deleteGroup = function(id){
+  const g=E.group(id); if(!g) throw new Error('Unknown group');
+  const n=E.groupCount(id); if(n) throw new Error(n+' item'+(n===1?' is':'s are')+' in this group. Move them to another group first');
+  st.cfg.groups=(st.cfg.groups||[]).filter(x=>x.id!==id); log('Deleted item group', g.name); save();
+};
+/* next free SKU for a group: prefix + 3-digit number above the highest used */
+E.nextSku = function(id, taken){
+  const g=E.group(id); if(!g||!g.prefix) return '';
+  const re=new RegExp('^'+g.prefix.replace(/[.*+?^${}()|[\]\\\/]/g,'\\$&')+'(\\d+)$'); let max=0;
+  W.products.forEach(p=>{ const m=re.exec(p.sku); if(m) max=Math.max(max,+m[1]); });
+  Object.keys(taken||{}).forEach(s=>{ const m=re.exec(s); if(m) max=Math.max(max,+m[1]); });
+  return g.prefix+String(max+1).padStart(3,'0');
+};
+/* fills a product's empty fields from its group */
+E.groupDefaults = function(id){ const g=E.group(id); const o={}; if(g) GROUP_FILL.forEach(k=>{ if(g[k]!=null && g[k]!=='') o[k]=g[k]; }); return o; };
+E.checkGroups = function(rows){
+  const out=[], seen={};
+  rows.forEach((r,i)=>{ const e=[], w=[], n=r._row||i+2; let item=null;
+    if(!txt(r.name)) e.push('Group name is required');
+    else { const k=norm(r.name); if(seen[k]) e.push('This group is also on row '+seen[k]); else seen[k]=n; }
+    try{ if(txt(r.name)) item=cleanGroup(r); }catch(err){ e.push(err.message); }
+    const ex = txt(r.name) && E.groupByName(r.name);
+    if(item && item.prefix){ const pd=E.groups().find(x=>x.prefix===item.prefix && (!ex || x.id!==ex.id)); if(pd) e.push('The group '+pd.name+' already uses the SKU prefix '+item.prefix); }
+    out.push({n, key:txt(r.name)||'(no name)', label:item&&item.basis||'', action: ex?'update':'new', errors:e, warnings:w, item, id: ex?ex.id:null});
+  });
+  return summary(out);
+};
+E.importGroups = function(plan){ let made=0, upd=0;
+  batch(()=>{ plan.rows.filter(r=>!r.errors.length).forEach(r=>{ if(r.id){ E.saveGroup(Object.assign({}, E.group(r.id), r.item), r.id); upd++; } else { E.saveGroup(r.item); made++; } });
+    log('Bulk imported item groups', made+' added, '+upd+' updated'); });
+  return {made, upd};
+};
+
+/* ---------------- batches and expiry ----------------
+   Each stock-in movement (opening stock, goods receipt) can carry a batch no. and an expiry date.
+   With no date, expiry = receipt date + the item's shelf life. Stock in hand is matched to the newest
+   stock-ins first (older stock is taken as sold first), which gives what is left of each batch. */
+E.expiryWarnDays = ()=>Math.max(1, +E.cfg().expiryWarnDays||30);
+function stampIn(t, o){ if(o.batch) t.batch=txt(o.batch).slice(0,40); if(o.exp!=null && o.exp!=='') t.exp=+o.exp; return t; }
+/* short-life items get a shorter warning: a quarter of the shelf life, at most the configured window */
+E.nearDays = p=>{ const w=E.expiryWarnDays(); return p && p.shelf>0 ? Math.min(w, Math.max(2, Math.round(p.shelf/4))) : w; };
+E.addOpening = function(sku, qty, o){
+  o=o||{}; qty=+qty; if(!(qty>0)) throw new Error('Enter the opening stock quantity');
+  if(!pmap[sku]) throw new Error('Unknown product '+sku);
+  let ts=o.date!=null&&o.date!==''?+o.date:nowFn(); if(ts>nowFn()) throw new Error('The as-of date is in the future');
+  if(o.date!=null&&o.date!==''){ const d=new Date(ts); d.setHours(12,0,0,0); ts=Math.min(d.getTime(), nowFn()); }
+  if(o.exp!=null && o.exp!=='' && isNaN(+o.exp)) throw new Error('The expiry date is not valid');
+  const t=post(sku,'OPENING',qty,0,o.ref||'OPENING',o.note||'Opening stock',ts); stampIn(t,o);
+  if(!o.ref) log('Opening stock', sku+' +'+qty+(o.batch?' · batch '+o.batch:''), sku);
+  save(); return t;
+};
+E.batches = function(sku){
+  const p=pmap[sku]; if(!p) return [];
+  const ins=(bySku[sku]||[]).filter(t=>t.dP>0 && (t.type==='RECEIPT'||t.type==='OPENING'||t.type==='ADJUST')).slice().sort((a,b)=>b.ts-a.ts);
+  let left=Math.max(0, E.bal(sku).P); const out=[]; const warn=E.nearDays(p); const today=E.today0();
+  for(const t of ins){ if(left<=1e-9) break; const q=Math.min(left, t.dP); left-=q;
+    let exp = t.exp!=null ? t.exp : (p.shelf>0 && t.type!=='ADJUST' ? t.ts + p.shelf*DAY : null);
+    if(exp!=null){ const d=new Date(exp); d.setHours(23,59,59,999); exp=d.getTime(); }
+    const days = exp==null?null:Math.floor((exp-today)/DAY);
+    out.push({ts:t.ts, ref:t.ref, type:t.type, batch:t.batch||'', exp, setExp:t.exp!=null, qty:Math.round(q*1000)/1000, inQty:t.dP, days,
+      status: exp==null?'none': days<0?'expired': days<=warn?'near':'ok'});
+  }
+  if(left>1e-9) out.push({ts:null, ref:'', type:'UNTRACKED', batch:'', exp:null, qty:Math.round(left*1000)/1000, days:null, status:'none'});
+  return out;
+};
+E.expiring = function(){
+  const rows=[]; let expiredQty=0, nearQty=0, expiredVal=0, nearVal=0;
+  W.products.forEach(p=>{ if(!(E.bal(p.sku).P>0)) return; E.batches(p.sku).forEach(b=>{ if(b.status!=='expired'&&b.status!=='near') return;
+    const val=b.qty*(p.cost||p.price||0);
+    if(b.status==='expired'){ expiredQty+=b.qty; expiredVal+=val; } else { nearQty+=b.qty; nearVal+=val; }
+    rows.push(Object.assign({sku:p.sku, name:p.name, unit:p.sellUnit, value:val, costBasis:!!p.cost}, b)); }); });
+  rows.sort((a,b)=>a.exp-b.exp);
+  return {rows, expiredQty, nearQty, expiredVal, nearVal, warn:E.expiryWarnDays()};
+};
+E.receiveBatch = function(sku, qty, supplier, note, o){
+  o=o||{}; const ref=E.receive(sku, qty, supplier, note);
+  const t=(bySku[sku]||[]).filter(x=>x.ref===ref).pop(); if(t && (o.batch||o.exp!=null)){ stampIn(t,o); save(); }
+  return ref;
+};
+
+/* ---------------- vendors and purchase orders ----------------
+   Kept simple: a vendor list, POs built from SKUs (filtered by the vendor's brands and manufacturers),
+   statuses Draft > Sent > Partly received > Received (or Cancelled). Receiving adds stock with batch and expiry.
+   Nothing is sent from the app; staff print or download the PO and send it themselves. */
+E.PO_STATUSES = ['Draft','Sent','Partly received','Received','Cancelled'];
+E.canPurchase = ()=>{ const r=E.ROLES[st.session.role]; return !!r && (r.areas.includes('*') || r.areas.includes('purchase')); };
+function needPurchase(){ if(!E.canPurchase()) throw new Error('Your role cannot change vendors or purchase orders'); }
+const vlist = ()=>st.vendors||(st.vendors=[]);
+const plist = ()=>st.pos||(st.pos=[]);
+E.vendors = ()=>vlist().slice();
+E.vendor = id=>vlist().find(v=>v.id===id)||null;
+const splitList = v=>Array.isArray(v)?v.map(txt).filter(Boolean):txt(v).split(/[,;|]+/).map(s=>s.trim()).filter(Boolean);
+E.saveVendor = function(v, id){
+  needPurchase();
+  const o={name:txt(v.name).slice(0,80)}; if(!o.name) throw new Error('Give the vendor a name');
+  ['contact','addr','city','state','pin','note'].forEach(k=>{ if(txt(v[k])) o[k]=txt(v[k]).slice(0,200); });
+  if(txt(v.phone)){ const ph=cleanPhone(v.phone); if(!/^\d{10,12}$/.test(ph)) throw new Error('Phone number should be 10 digits'); o.phone=ph; }
+  if(txt(v.email)){ if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(txt(v.email))) throw new Error('Email is not valid'); o.email=txt(v.email); }
+  if(txt(v.gstin)){ const g=txt(v.gstin).toUpperCase().replace(/\s+/g,''); if(!(/^\d{2}[A-Z0-9]{13}$/.test(g) && GST_STATES[g.slice(0,2)])) throw new Error('GSTIN should be 15 characters starting with a valid state code'); o.gstin=g; }
+  o.brands=splitList(v.brands); o.mfrs=splitList(v.mfrs);
+  const t=numv(v.terms); if(t!==null){ if(isNaN(t)||t<0||t>365) throw new Error('Payment terms must be 0 to 365 days'); o.terms=Math.round(t); }
+  const list=vlist(); const dup=list.find(x=>norm(x.name)===norm(o.name) && x.id!==id); if(dup) throw new Error('There is already a vendor called '+dup.name);
+  if(id){ const i=list.findIndex(x=>x.id===id); if(i<0) throw new Error('Unknown vendor'); list[i]=Object.assign({id, active:list[i].active!==false}, o); log('Edited vendor', o.name); }
+  else { st.venSeq=(st.venSeq||0)+1; id='V'+String(st.venSeq).padStart(3,'0'); while(list.some(x=>x.id===id)){ st.venSeq++; id='V'+String(st.venSeq).padStart(3,'0'); } list.push(Object.assign({id, active:true}, o)); log('Added vendor', o.name); }
+  save(); return id;
+};
+/* SKUs a vendor supplies: products whose brand or manufacturer is on the vendor's list */
+E.vendorProducts = function(vid){
+  const v=E.vendor(vid); if(!v) return [];
+  const B=new Set((v.brands||[]).map(norm)), M=new Set((v.mfrs||[]).map(norm));
+  if(!B.size && !M.size) return [];
+  return W.products.filter(p=>p.active!==false && ((p.brand && B.has(norm(p.brand))) || (p.mfr && M.has(norm(p.mfr)))));
+};
+E.pos = ()=>plist().slice().sort((a,b)=>b.ts-a.ts);
+E.po = id=>plist().find(p=>p.id===id)||null;
+E.poTotals = function(po){
+  const v=E.vendor(po.vendor)||{}; const org=E.org();
+  const inter = !!(v.gstin && org.stateCode && v.gstin.slice(0,2)!==org.stateCode);
+  let taxable=0, tax=0, qty=0, recv=0; const byRate={};
+  po.lines.forEach(l=>{ const amt=r2(l.qty*l.rate); const t=r2(amt*(l.gst||0)/100); taxable+=amt; tax+=t; qty+=l.qty; recv+=Math.min(l.recv||0,l.qty);
+    const k=l.gst||0; const b=byRate[k]=byRate[k]||{rate:k,taxable:0,tax:0}; b.taxable+=amt; b.tax+=t; });
+  taxable=r2(taxable); tax=r2(tax);
+  return {taxable, tax, total:r2(taxable+tax), qty, recv, inter, cgst:inter?0:r2(tax/2), sgst:inter?0:r2(tax/2), igst:inter?tax:0, byRate:Object.values(byRate)};
+};
+function cleanPoLines(lines){
+  const out=[], seen={};
+  (lines||[]).forEach(l=>{ const p=pmap[l.sku]; if(!p) throw new Error('Unknown product '+l.sku);
+    const q=+l.qty; if(!(q>0)) return; const rate=l.rate===''||l.rate==null?(p.cost||0):+l.rate;
+    if(isNaN(rate)||rate<0) throw new Error('Rate for '+p.name+' must be a number');
+    if(seen[p.sku]){ seen[p.sku].qty+=q; return; }
+    const ln={sku:p.sku, name:p.name, unit:p.sellUnit, hsn:p.hsn||'', gst:p.gst||0, qty:q, rate:r2(rate), recv:0}; seen[p.sku]=ln; out.push(ln); });
+  if(!out.length) throw new Error('Add at least one item with a quantity');
+  return out;
+}
+E.savePO = function(spec, id){
+  needPurchase();
+  const v=E.vendor(spec.vendor); if(!v) throw new Error('Pick a vendor');
+  const lines=cleanPoLines(spec.lines);
+  const exp = spec.expected!=null && spec.expected!=='' ? +spec.expected : null; if(exp!=null && isNaN(exp)) throw new Error('Expected date is not valid');
+  const list=plist(); let po;
+  if(id){ po=E.po(id); if(!po) throw new Error('Unknown purchase order'); if(po.st!=='Draft') throw new Error('Only a draft can be edited. This one is '+po.st);
+    Object.assign(po,{vendor:v.id, vname:v.name, lines, expected:exp, note:txt(spec.note).slice(0,500), terms:v.terms!=null?v.terms:null}); po.hist.push({ts:nowFn(), by:user().name, msg:'Edited'}); log('Edited purchase order', id); }
+  else { st.poSeq=(st.poSeq||0)+1; id=(E.org().poPrefix||'PO-')+String(st.poSeq).padStart(4,'0'); while(list.some(x=>x.id===id)){ st.poSeq++; id=(E.org().poPrefix||'PO-')+String(st.poSeq).padStart(4,'0'); }
+    po={id, ts:nowFn(), st:'Draft', vendor:v.id, vname:v.name, lines, expected:exp, note:txt(spec.note).slice(0,500), terms:v.terms!=null?v.terms:null, by:user().name, hist:[{ts:nowFn(), by:user().name, msg:'Created'}]};
+    list.push(po); log('Created purchase order', id+' · '+v.name); }
+  save(); return id;
+};
+E.setPOStatus = function(id, to){
+  needPurchase(); const po=E.po(id); if(!po) throw new Error('Unknown purchase order');
+  const ok = {Draft:['Sent','Cancelled'], Sent:['Draft','Cancelled'], 'Partly received':['Received'], Received:[], Cancelled:['Draft']}[po.st]||[];
+  if(!ok.includes(to)) throw new Error('A '+po.st.toLowerCase()+' order cannot be marked '+to.toLowerCase());
+  if(to==='Received' && po.st==='Partly received') po.closedShort=true;
+  po.st=to; if(to==='Sent') po.sentAt=nowFn(); po.hist.push({ts:nowFn(), by:user().name, msg: to==='Received'?'Closed with items still to come':'Marked '+to.toLowerCase()}); log('Purchase order '+to.toLowerCase(), id); save();
+};
+/* rec: [{sku, qty, batch, exp}] */
+E.receivePO = function(id, rec, note){
+  needPurchase(); const po=E.po(id); if(!po) throw new Error('Unknown purchase order');
+  if(!['Sent','Partly received','Draft'].includes(po.st)) throw new Error('A '+po.st.toLowerCase()+' order cannot be received');
+  const todo=(rec||[]).filter(r=>+r.qty>0); if(!todo.length) throw new Error('Enter the quantity received for at least one item');
+  const refs=[];
+  batch(()=>{ todo.forEach(r=>{ const l=po.lines.find(x=>x.sku===r.sku); if(!l) throw new Error(r.sku+' is not on this order');
+      const q=+r.qty; const ref='GRN-'+(st.grn++);
+      const t=post(l.sku,'RECEIPT',q,0,ref,'PO '+po.id+' · '+po.vname+(note?' · '+txt(note):'')); t.po=po.id; stampIn(t,{batch:r.batch, exp:r.exp});
+      l.recv=r2((l.recv||0)+q); refs.push(ref); });
+    const all=po.lines.every(l=>(l.recv||0)>=l.qty-1e-9);
+    po.st = all?'Received':'Partly received'; if(!po.sentAt) po.sentAt=nowFn();
+    po.hist.push({ts:nowFn(), by:user().name, msg:'Received '+todo.length+' item'+(todo.length===1?'':'s')+' ('+refs.join(', ')+')'});
+    log('Received against purchase order', po.id+' · '+refs.join(', ')); });
+  return refs;
+};
+/* reorder suggestions from inventory intelligence, for a vendor's SKUs (or all) */
+E.poSuggest = function(vid){
+  const prods = vid ? E.vendorProducts(vid) : W.products.filter(p=>p.active!==false);
+  const open={}; plist().filter(p=>p.st==='Sent'||p.st==='Partly received'||p.st==='Draft').forEach(p=>p.lines.forEach(l=>{ open[l.sku]=(open[l.sku]||0)+Math.max(0,l.qty-(l.recv||0)); }));
+  return prods.map(p=>{ const i=E.intel(p.sku)||{}; const want=Math.max(0, Math.ceil((i.suggest||0)-(open[p.sku]||0))); return {sku:p.sku, name:p.name, qty:want, onOrder:open[p.sku]||0, avail:E.bal(p.sku).A, rate:p.cost||0}; }).filter(x=>x.qty>0);
+};
+E.IMPORT.vendors = [
+  {k:'name', l:'Vendor name', req:true, h:'Business name. A name that already exists updates that vendor.'},
+  {k:'phone', l:'Mobile number', h:'10-digit number.'},
+  {k:'email', l:'Email', h:'Where you send purchase orders.'},
+  {k:'contact', l:'Contact person', h:''},
+  {k:'gstin', l:'GSTIN', h:'15 characters. Decides CGST and SGST, or IGST, on the PO.'},
+  {k:'addr', l:'Address', h:''},
+  {k:'brands', l:'Brands supplied', h:'Separated by ; . Items of these brands are offered when you make a PO for this vendor.'},
+  {k:'mfrs', l:'Manufacturers supplied', h:'Separated by ; .'},
+  {k:'terms', l:'Payment terms (days)', n:true, h:'Days you have to pay the vendor. Printed on the PO.'},
+  {k:'note', l:'Note', h:''}
+];
+E.checkVendors = function(rows){
+  const out=[], seen={};
+  rows.forEach((r,i)=>{ const e=[], w=[], n=r._row||i+2;
+    if(!txt(r.name)) e.push('Vendor name is required'); else { const k=norm(r.name); if(seen[k]) e.push('This vendor is also on row '+seen[k]); else seen[k]=n; }
+    if(txt(r.phone)){ const ph=cleanPhone(r.phone); if(!/^\d{10,12}$/.test(ph)) e.push('Mobile number "'+txt(r.phone)+'" should be 10 digits'); }
+    if(txt(r.email) && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(txt(r.email))) e.push('Email "'+txt(r.email)+'" is not valid');
+    if(txt(r.gstin)){ const g=txt(r.gstin).toUpperCase().replace(/\s+/g,''); if(!(/^\d{2}[A-Z0-9]{13}$/.test(g) && GST_STATES[g.slice(0,2)])) e.push('GSTIN should be 15 characters starting with a valid state code'); }
+    const t=numv(r.terms); if(t!==null && (isNaN(t)||t<0||t>365)) e.push('Payment terms must be 0 to 365 days');
+    const ex=txt(r.name) && vlist().find(v=>norm(v.name)===norm(r.name));
+    const item={}; E.IMPORT.vendors.forEach(f=>{ if(txt(r[f.k])!=='') item[f.k]=r[f.k]; });
+    const bs=splitList(r.brands); if(bs.length){ const known=new Set(W.products.map(p=>norm(p.brand||'')).filter(Boolean)); const unk=bs.filter(b=>!known.has(norm(b))); if(unk.length) w.push('No item has the brand '+unk.join(', ')+' yet'); }
+    out.push({n, key:txt(r.name)||'(no name)', label:txt(r.contact), action:ex?'update':'new', errors:e, warnings:w, item, id:ex?ex.id:null});
+  });
+  return summary(out);
+};
+E.importVendors = function(plan){ needPurchase(); let made=0, upd=0;
+  batch(()=>{ plan.rows.filter(r=>!r.errors.length).forEach(r=>{ if(r.id){ E.saveVendor(Object.assign({}, E.vendor(r.id), r.item), r.id); upd++; } else { E.saveVendor(r.item); made++; } });
+    log('Bulk imported vendors', made+' added, '+upd+' updated'); });
+  return {made, upd};
+};
+
+/* ---------------- customer discounts as a percentage ----------------
+   Order of precedence for a customer's price of an item:
+   1. an item price set for this customer, either a fixed ₹ price or a % off the selling price;
+   2. the customer's discount % on all items (customer.disc), off each item's selling price;
+   3. the customer type's rate (category discount); 4. the selling (list) price.
+   A % is worked out from the current selling price each time, so it follows price changes.
+   No result goes below the item's minimum selling price; when it would, the minimum is used and flagged. */
+const spct = ()=>st.specialPct||(st.specialPct={});
+E.specialPcts = cid=>Object.assign({}, spct()[cid]||{});
+const pctPrice = (p, pct)=>Math.round(p.price*(1-pct/100)*100)/100;
+E.pctPrice = (sku, pct)=>pmap[sku]?pctPrice(pmap[sku], +pct):0;
+E.setSpecialPct = function(cid, sku, pct){
+  const p=pmap[sku]; if(!p) throw new Error('Unknown product'); if(!cmap[cid]) throw new Error('Unknown customer');
+  const m=spct()[cid]=spct()[cid]||{};
+  if(pct==null || pct===''){ delete m[sku]; log('Removed item discount', cmap[cid].name+' · '+sku, cid); save(); return; }
+  pct=+pct; if(isNaN(pct) || pct<0 || pct>90) throw new Error('Discount must be between 0% and 90%');
+  checkFloor(sku, pctPrice(p,pct));
+  m[sku]=Math.round(pct*100)/100;
+  if(st.special[cid] && st.special[cid][sku]!=null){ st.special[cid][sku]=null; } if(W.special[cid]) delete W.special[cid][sku];
+  log('Set item discount', cmap[cid].name+' · '+sku+' · '+m[sku]+'% off', cid); save();
+};
+E.setCustDisc = function(cid, pct){
+  const c=cmap[cid]; if(!c) throw new Error('Unknown customer');
+  if(pct==null || pct===''){ E.saveCustomer({id:cid, disc:null}, false); return {floored:0}; }
+  pct=+pct; if(isNaN(pct) || pct<0 || pct>90) throw new Error('Discount must be between 0% and 90%');
+  E.saveCustomer({id:cid, disc:Math.round(pct*100)/100}, false);
+  const floored=W.products.filter(p=>p.active!==false && pctPrice(p,pct)<E.basePrice(p.sku)-0.004).length;
+  return {floored};
+};
+function priceFor2(cid, sku){
+  const p = pmap[sku], c = cmap[cid];
+  if(!p) return {price:0, source:'none', list:0};
+  const b=E.basePrice(sku);
+  const floor=(price, src, pct)=>price<b-0.004 ? {price:b, source:'Minimum selling price', list:p.price, wanted:price, pct, floored:true, rule:src} : {price, source:src, list:p.price, pct};
+  const sp = W.special[cid] && W.special[cid][sku];
+  if(sp!=null) return {price:sp, source:'Special price', list:p.price};
+  const ip = spct()[cid] && spct()[cid][sku];
+  if(ip!=null) return floor(pctPrice(p, ip), 'Item discount '+ip+'%', ip);
+  if(c && c.disc!=null && c.disc!=='' && +c.disc>0) return floor(pctPrice(p, +c.disc), 'Customer discount '+(+c.disc)+'%', +c.disc);
+  const d = c ? (E.catDisc()[c.cat]||0) : 0;
+  if(d){ const cp=Math.round(p.price*(1+d/100)*100)/100; if(cp<b) return {price:b, source:'Minimum selling price', list:p.price, floored:true, rule:'Category'}; return {price:cp, source:(d<0?'Category discount ':'Category rate +')+Math.abs(d)+'%', list:p.price}; }
+  return {price:p.price, source:'List price', list:p.price};
+}
+
+/* ---------- each customer's item list, and what they ordered before ---------- */
+const citems = ()=>st.custItems||(st.custItems={});
+E.custHistory = function(cid, days){
+  const since = days ? nowFn()-days*DAY : 0; const m={};
+  W.orders.filter(o=>o.cust===cid && o.st!=='Cancelled' && o.st!=='Draft' && o.ts>=since).sort((a,b)=>a.ts-b.ts).forEach(o=>o.lines.forEach(l=>{
+    const q=l.q!=null?l.q:l.qty; const h=m[l.sku]||(m[l.sku]={sku:l.sku, count:0, qty:0, lastTs:0, lastQty:0, lastOrder:''});
+    h.count++; h.qty+=+q||0; h.lastTs=o.ts; h.lastQty=+q||0; h.lastOrder=o.id; }));
+  return m;
+};
+/* the list: items added to it, plus items with their own price; each with what they last ordered */
+E.custItems = function(cid){
+  const hist=E.custHistory(cid); const add=citems()[cid]||{}; const sp=W.special[cid]||{}, pc=(st.specialPct||{})[cid]||{};
+  const skus=new Set(Object.keys(add).filter(k=>add[k]).concat(Object.keys(sp), Object.keys(pc)));
+  return [...skus].filter(s=>pmap[s]).map(s=>Object.assign({sku:s, added:!!add[s], ts:add[s]||0, priced:sp[s]!=null||pc[s]!=null, count:0, lastTs:0, lastQty:0}, hist[s]||{}, {sku:s}))
+    .sort((a,b)=>b.count-a.count || pmap[a.sku].name.localeCompare(pmap[b.sku].name));
+};
+E.inCustItems = (cid, sku)=>!!((citems()[cid]||{})[sku] || (W.special[cid]||{})[sku]!=null || ((st.specialPct||{})[cid]||{})[sku]!=null);
+E.addCustItems = function(cid, skus){
+  if(!cmap[cid]) throw new Error('Unknown customer');
+  const m=citems()[cid]=citems()[cid]||{}; let n=0;
+  (skus||[]).forEach(s=>{ if(pmap[s] && !m[s]){ m[s]=nowFn(); n++; } });
+  if(n){ log('Added items to customer list', cmap[cid].name+' · '+n+' item'+(n===1?'':'s'), cid); save(); }
+  return n;
+};
+/* removes the item from the list and drops its own price for this customer */
+E.removeCustItem = function(cid, sku){
+  const m=citems()[cid]; if(m) delete m[sku];
+  if((W.special[cid]||{})[sku]!=null) E.setSpecial(cid, sku, null);
+  if(((st.specialPct||{})[cid]||{})[sku]!=null) E.setSpecialPct(cid, sku, null);
+  log('Removed item from customer list', cmap[cid].name+' · '+sku, cid); save();
+};
+/* portal: the lines of a past order as they would be ordered today */
+E.reorderLines = function(oid){
+  const o=omap[oid]||W.orders.find(x=>x.id===oid); if(!o) throw new Error('Unknown order');
+  const lines=[], skipped=[];
+  o.lines.forEach(l=>{ const p=pmap[l.sku]; const q=l.q!=null?l.q:l.qty; if(!p || p.active===false) skipped.push(l.name||l.sku); else lines.push({sku:l.sku, q:+q||1}); });
+  return {lines, skipped};
+};
+
+function chName(ch){ return ch==='staff'?'staff desk':ch==='portal'?'customer portal':ch==='handwritten'?'handwritten upload':ch==='tally'?'Tally import':ch; }
 E.chName = chName;
 function hist(o,msg){ (o.hist=o.hist||[]).push({ts:nowFn(), who:st.session.role==='Customer portal'?'Customer':user().name, msg}); }
 function resOf(o,l){ return l.res!=null ? l.res : (LIVE.has(o.st) ? l.q : 0); }
@@ -486,9 +1234,10 @@ E.pack = function(id, rec){
 E.dispatch = function(id, rec){
   const o=omap[id]; if(o.st!=='Packed') throw new Error('Pack the order before dispatch');
   o.lines.forEach(l=>{ const q = shipQty(o,l); const r=resOf(o,l); if(q>0||r>0) post(l.sku,'ISSUE',-q,-r,o.id,'Dispatched to customer'); l.res=0; });
-  o.disp = {ts:nowFn(), vehicle:rec.vehicle||'', driver:rec.driver||'', invoice:'INV-'+o.id.slice(4)};
+  o.disp = {ts:nowFn(), vehicle:rec.vehicle||'', driver:rec.driver||'', invoice:(E.org().invPrefix||'INV-')+o.id.slice(4)};
   o.st='Dispatched'; hist(o,'Dispatched'+(rec.vehicle?' in '+rec.vehicle:''));
-  const c=cmap[o.cust]; if(c && c.id!=='C000'){ c.outstanding=(c.outstanding||0)+E.orderTotals(o).total; (st.custOv[c.id]=st.custOv[c.id]||{}).outstanding=c.outstanding; }
+  const c=cmap[o.cust]; if(c){ o.disp.terms=E.termsDays(c); o.disp.due=E.dueDate(o.disp.ts, o.disp.terms); }
+  if(c && c.id!=='C000'){ c.outstanding=(c.outstanding||0)+E.orderTotals(o).total; (st.custOv[c.id]=st.custOv[c.id]||{}).outstanding=c.outstanding; }
   touch(o); log('Dispatched order', o.id+' · '+(rec.vehicle||''), o.id); save();
 };
 E.deliver = function(id){
@@ -552,7 +1301,7 @@ E.intelAll = function(){
     const recent = ser.slice(-cfg.risingWindow).reduce((a,x)=>a+x,0)/cfg.risingWindow;
     const prev = ser.slice(-cfg.risingWindow*2,-cfg.risingWindow).reduce((a,x)=>a+x,0)/cfg.risingWindow;
     const rising = !insufficient && prev>0 && recent > prev*cfg.risingFactor;
-    let lastSale=null; const iss=(bySku[p.sku]||[]).filter(t=>t.type==='ISSUE'); if(iss.length) lastSale=iss[iss.length-1].ts;
+    let lastSale=null; const iss=(bySku[p.sku]||[]).filter(t=>t.type==='ISSUE'||t.type==='SALE'); if(iss.length) lastSale=Math.max(...iss.map(t=>t.ts));
     const ag = ageing(p.sku);
     const suggest = add>0 ? Math.max(0, Math.ceil(rop + add*cfg.reviewCycleDays - b.A)) : 0;
     const actions=[];

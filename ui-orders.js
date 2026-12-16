@@ -38,6 +38,8 @@ V.dashboard = function(){
   shortOrders.length&&attention.push(['package',`${shortOrders.length} live order${shortOrders.length>1?'s have':' has'} lines short of stock`,'reservations','bad']);
   oldRes.length&&attention.push(['lock',`${oldRes.length} reservation${oldRes.length>1?'s are':' is'} older than ${cfg.reservationHours} hours`,'reservations','warn']);
   overCredit.length&&attention.push(['customers',`${overCredit.length} customer${overCredit.length>1?'s are':' is'} over their credit limit`,'report-customers','warn']);
+  { const od=E.receivables?E.receivables().filter(r=>r&&r.overdue>0):[]; od.length&&attention.push(['wallet',`${od.length} customer${od.length>1?'s have':' has'} overdue invoices, ${UI.money(od.reduce((t,r)=>t+r.overdue,0))} in all`,'receivables','warn']); }
+  { const ex=E.expiring?E.expiring().rows:[]; const bad=ex.filter(b=>b.status==='expired').length, near=ex.filter(b=>b.status==='near').length; (bad||near)&&attention.push(['alert',`${bad?bad+' batch'+(bad>1?'es':'')+' expired':''}${bad&&near?', ':''}${near?near+' batch'+(near>1?'es':'')+' close to expiry':''}`,'expiry',bad?'bad':'warn']); }
   const fastTop=I.rows.filter(r=>r.add>0).sort((a,b)=>b.add*E.product(b.sku).price-a.add*E.product(a.sku).price).slice(0,6);
   const u=E.user(); const hr=new Date().getHours();
   return `<div class="page">
@@ -142,13 +144,13 @@ V.order = function(id, key){
      <td class="r num muted">${p.price!=null?UI.m2(p.price):'—'}</td><td class="r num">${UI.m2(l.price)}</td><td class="r">${discChip(p.price,l.price)}</td><td class="r">${l.gst}%</td><td class="r num">${UI.m2(q*l.price)}</td></tr>`}).join('')}
    </tbody></table></div>
    ${discSummary(o)}
-   <div class="totals"><div><span>Taxable value</span><b>${UI.m2(T.taxable)}</b></div><div><span>CGST</span><b>${UI.m2(T.cgst)}</b></div><div><span>SGST</span><b>${UI.m2(T.sgst)}</b></div><div class="grand"><span>Total</span><b>${UI.m2(T.total)}</b></div></div>
+   <div class="totals"><div><span>Taxable value</span><b>${UI.m2(T.taxable)}</b></div>${E.placeOfSupply&&E.placeOfSupply(o).inter?`<div><span>IGST</span><b>${UI.m2(T.cgst+T.sgst)}</b></div>`:`<div><span>CGST</span><b>${UI.m2(T.cgst)}</b></div><div><span>SGST</span><b>${UI.m2(T.sgst)}</b></div>`}<div class="grand"><span>Total</span><b>${UI.m2(T.total)}</b></div></div>
    ${o.note?`<p class="muted"><b>Note:</b> ${esc(o.note)}</p>`:''}
   </div>
   <div class="side">
    ${o.image?`<div class="card"><div class="card-h"><h2>Original note</h2></div><img class="note-img" src="${o.image}" alt="Uploaded handwritten order"></div>`:''}
    ${o.ai?`<div class="card ai-card"><div class="card-h"><h2>${UI.icon('sparkles')} Reading</h2></div><p>${o.ai.auto} of ${o.ai.lines} lines matched without changes${o.ai.learned?`, ${o.ai.learned} of them linked from earlier fixes`:''}${o.ai.corrected?`, ${o.ai.corrected} corrected`:''}.</p>${o.ai.mode?`<p class="muted small">${o.ai.mode==='claude'?'Read by Claude ('+esc(o.ai.model||'')+')':o.ai.mode==='demo'?'Sample reading (no API key)':'Typed text matched in the browser'}</p>`:''}</div>`:''}
-   ${!portal?`<div class="card"><div class="card-h"><h2>Customer</h2></div><p><b>${esc(c.name)}</b><br><span class="muted">${esc(c.contact||'')} ${c.phone?'· '+esc(c.phone):''}</span></p><p class="small">${esc(c.ship==='Same as billing'?c.bill:c.ship)}</p>${c.gstin?`<p class="small muted">GSTIN ${esc(c.gstin)}</p>`:''}${c.credit?`<div class="small">Credit used ${UI.money(c.outstanding)} of ${UI.money(c.credit)}</div>${UI.hbar(c.outstanding,c.credit,c.outstanding>c.credit?'bad':'')}`:''}</div>`:''}
+   ${!portal?`<div class="card"><div class="card-h"><h2>Customer</h2></div><p><b>${esc(c.name)}</b><br><span class="muted">${esc(c.contact||'')} ${c.phone?'· '+esc(c.phone):''}</span></p><p class="small">${esc(c.ship==='Same as billing'?c.bill:c.ship)}</p>${c.gstin?`<p class="small muted">GSTIN ${esc(c.gstin)}</p>`:''}${UI.creditBox?UI.creditBox(c.id, !['Dispatched','Delivered','Cancelled'].includes(o.st)?T.total:0):c.credit?`<div class="small">Credit used ${UI.money(c.outstanding)} of ${UI.money(c.credit)}</div>${UI.hbar(c.outstanding,c.credit,c.outstanding>c.credit?'bad':'')}`:''}</div>`:''}
    ${o.pack?`<div class="card"><div class="card-h"><h2>Packing record</h2></div><p class="small">${esc(o.pack.pkgs)} · packed by ${esc(o.pack.by)} · ${UI.dt(o.pack.ts)}${o.pack.note?'<br>'+esc(o.pack.note):''}</p></div>`:''}
    ${o.disp?`<div class="card"><div class="card-h"><h2>Dispatch</h2></div><p class="small">${esc(o.disp.vehicle)} ${o.disp.driver?'· '+esc(o.disp.driver):''} · ${UI.dt(o.disp.ts)}${o.disp.invoice?'<br>Invoice '+esc(o.disp.invoice):''}</p></div>`:''}
    ${(o.hist||[]).length?`<div class="card"><div class="card-h"><h2>History</h2></div><ul class="hist">${o.hist.slice().reverse().map(h=>`<li><span>${esc(h.msg)}</span><span class="muted small">${UI.dt(h.ts)} · ${esc(h.who)}</span></li>`).join('')}</ul></div>`:''}
@@ -196,7 +198,7 @@ V.orderEdit = function(param, key){
   </div></div>`;
 };
 function edCust(s){
-  if(s.cust){ const c=E.customer(s.cust); return `<div class="cust-pick"><div><b>${esc(c.name)}</b><div class="muted small">${esc(c.cat)} · ${esc(c.area)}${c.credit?` · credit ${UI.money(c.outstanding)} of ${UI.money(c.credit)} used`:''}</div></div>${s.key==='new'?'<button class="btn sm" data-act="ed-cust-clear">Change</button>':''}</div>`; }
+  if(s.cust){ const c=E.customer(s.cust); return `<div class="cust-pick"><div><b>${esc(c.name)}</b><div class="muted small">${esc(c.cat)} · ${esc(c.area)}${UI.creditLine?' · '+UI.creditLine(c):c.credit?` · credit ${UI.money(c.outstanding)} of ${UI.money(c.credit)} used`:''}</div></div>${s.key==='new'?'<button class="btn sm" data-act="ed-cust-clear">Change</button>':''}</div>`; }
   return `<input type="search" id="ed-cust-q" placeholder="Search customer name or area" data-on="ed-cust-q" data-live><div id="ed-cust-res" class="pick-list">${custResults('')}</div>`;
 }
 function custResults(q){
@@ -499,7 +501,7 @@ V.shop=function(){
    ${favStrip(c)}
    <div id="shop-grid">${shopGrid()}</div></div>`;
 };
-function favStrip(c){
+function favStrip(c){ if(UI.reorderStrip) return UI.reorderStrip(c);
   const cnt={}; E.orders().filter(o=>o.cust===c.id&&o.ts>Date.now()-60*DAY).forEach(o=>o.lines.forEach(l=>cnt[l.sku]=(cnt[l.sku]||0)+1));
   const top=Object.entries(cnt).sort((a,b)=>b[1]-a[1]).slice(0,8).map(x=>E.product(x[0])).filter(p=>p&&p.active);
   if(!top.length||UI.state.shop.q||UI.state.shop.cat) return '';

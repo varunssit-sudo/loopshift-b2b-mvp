@@ -49,6 +49,8 @@ const IC = {
   check:'<path d="M20 6 9 17l-5-5"/>',
   print:'<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/>',
   alert:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  purchase:'<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>',
+  wallet:'<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
   truck:'<path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62L18.3 9.38a1 1 0 0 0-.78-.38H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/>',
   menu:'<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>',
   moon:'<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
@@ -87,7 +89,7 @@ UI.thumb = function(p, size){
 /* ---------- chips ---------- */
 const ST_TONE = {'Draft':'muted','Pending approval':'warn','Confirmed':'info','Picking':'info','Picked':'info','Packed':'info','Dispatched':'ok','Delivered':'ok','Cancelled':'bad'};
 UI.stChip = s=>`<span class="chip ${ST_TONE[s]||''}">${esc(s)}</span>`;
-UI.chChip = ch=>`<span class="chip ch-${ch}">${ch==='staff'?'Staff desk':ch==='portal'?'Portal':ch==='handwritten'?'Handwritten':esc(ch)}</span>`;
+UI.chChip = ch=>`<span class="chip ch-${ch}">${ch==='staff'?'Staff desk':ch==='portal'?'Portal':ch==='handwritten'?'Handwritten':ch==='tally'?'Tally':esc(ch)}</span>`;
 UI.clsChip = c=>`<span class="chip cls cls-${c==='Non-moving'?'none':c.toLowerCase()}">${esc(c)}</span>`;
 UI.confChip = c=>{ const cfg=E.cfg(); const k = c>=cfg.confHigh?'high':c>=cfg.confLow?'medium':'low'; return `<span class="chip conf conf-${k}" title="Confidence ${Math.round(c*100)}%">${k==='high'?'High':k==='medium'?'Check':'Low'} · ${Math.round(c*100)}%</span>`; };
 UI.actChip = a=>`<span class="chip ${a.tone||''}" title="${esc(a.why)}">${esc(a.k)}</span>`;
@@ -143,20 +145,22 @@ UI.searchProducts = function(q, opt){
 const NAV = [
   {g:'Dashboard', icon:'dashboard', area:'dashboard', items:[['dashboard','Dashboard']]},
   {g:'Orders', icon:'orders', area:'orders', items:[['orders','All orders'],['order-new','Create order'],['upload','Handwritten upload'],['review','Review queue'],['learning','Handwriting learning']]},
-  {g:'Products', icon:'products', area:'products', items:[['catalogue','Catalogue'],['categories','Categories'],['price-lists','Price lists']]},
-  {g:'Customers', icon:'customers', area:'customers', items:[['customers','Profiles'],['customer-pricing','Pricing']]},
-  {g:'Inventory', icon:'inventory', area:'inventory', items:[['stock','Stock overview'],['adjustments','Adjustments and receipts'],['movements','Movements'],['reservations','Reservations']]},
+  {g:'Products', icon:'products', area:'products', items:[['catalogue','Catalogue'],['categories','Categories'],['item-groups','Item groups'],['price-lists','Price lists']]},
+  {g:'Customers', icon:'customers', area:'customers', items:[['customers','Profiles'],['customer-pricing','Pricing'],['receivables','Dues and payments']]},
+  {g:'Inventory', icon:'inventory', area:'inventory', items:[['stock','Stock overview'],['adjustments','Adjustments and receipts'],['movements','Movements'],['reservations','Reservations'],['expiry','Expiry']]},
+  {g:'Purchases', icon:'purchase', area:'purchase', items:[['vendors','Vendors'],['purchase-orders','Purchase orders'],['po-new','New purchase order']]},
   {g:'Inventory intelligence', icon:'intel', area:'intel', items:[['classification','Movement classification'],['ageing','Inventory ageing'],['replenishment','Replenishment']]},
   {g:'Warehouse operations', icon:'warehouse', area:'warehouse', items:[['picking','Picking sheets'],['verification','Picking verification'],['packing','Packing'],['dispatch','Dispatch']]},
   {g:'Reports', icon:'reports', area:'reports', items:[['report-sales','Sales'],['report-orders','Orders'],['report-inventory','Inventory'],['report-customers','Customers']]},
   {g:'Marketing', icon:'marketing', area:'future', items:[['marketing','Planned for later']], future:true},
   {g:'Integrations', icon:'integrations', area:'future', items:[['integrations','TallyPrime']], future:true},
-  {g:'Administration', icon:'admin', area:'admin', items:[['users','Users'],['roles','Roles'],['config','Configuration'],['audit','Audit logs']]}
+  {g:'Administration', icon:'admin', area:'admin', items:[['org','Company profile'],['users','Users'],['roles','Roles'],['config','Configuration'],['import','Import data'],['audit','Audit logs']]}
 ];
 const PORTAL_NAV = [{g:'My account', icon:'shop', area:'portal', items:[['shop','Shop'],['cart','Cart'],['portal-upload','Upload a handwritten order'],['my-orders','My orders']]}];
 function can(area){
   const r=E.ROLES[E.session().role]; if(!r) return false;
   if(r.areas.includes('*')) return area!=='portal';
+  if(area==='import') return ['products','customers','orders','purchase'].some(a=>r.areas.includes(a));
   if(area==='future') return E.session().role!=='Warehouse';
   if(area==='inventory' && r.areas.includes('inventory-view')) return 'view';
   return r.areas.includes(area);
@@ -176,17 +180,18 @@ function navHtml(cur){
 
 /* ---------- routes ---------- */
 const ROUTES = [ // [prefix, view, area]
-  ['dashboard','dashboard','dashboard'],['orders','orders','orders'],['order-new','orderEdit','orders'],['order-edit','orderEdit','orders'],['order','order','orders'],
+  ['dashboard','dashboard','dashboard'],['orders','orders','orders'],['order-new','orderEdit','orders'],['order-edit','orderEdit','orders'],['order','order','orders'],['doc','doc','orders'],
   ['upload','upload','orders'],['review','review','orders'],['learning','learning','orders'],
-  ['catalogue','catalogue','products'],['product-new','productEdit','products'],['product','product','products'],['categories','categories','products'],['price-lists','priceLists','products'],
-  ['customers','customers','customers'],['customer-new','customerEdit','customers'],['customer-pricing','customerPricing','customers'],['customer','customer','customers'],
-  ['stock','stock','inventory'],['adjustments','adjustments','inventory'],['movements','movements','inventory'],['reservations','reservations','inventory'],
+  ['catalogue','catalogue','products'],['product-new','productEdit','products'],['product','product','products'],['categories','categories','products'],['price-lists','priceLists','products'],['item-groups','itemGroups','products'],
+  ['customers','customers','customers'],['customer-new','customerEdit','customers'],['customer-pricing','customerPricing','customers'],['customer','customer','customers'],['receivables','receivables','customers'],
+  ['stock','stock','inventory'],['adjustments','adjustments','inventory'],['movements','movements','inventory'],['reservations','reservations','inventory'],['expiry','expiry','inventory'],
+  ['vendors','vendors','purchase'],['vendor','vendor','purchase'],['purchase-orders','purchaseOrders','purchase'],['po-new','poEdit','purchase'],['po-edit','poEdit','purchase'],['po-print','poPrint','purchase'],['po','po','purchase'],
   ['classification','classification','intel'],['ageing','ageing','intel'],['replenishment','replenishment','intel'],
-  ['picking','picking','warehouse'],['pick','pick','warehouse'],['verification','verification','warehouse'],['packing','packing','warehouse'],['dispatch','dispatch','warehouse'],
+  ['picking','picking','warehouse'],['pick','pick','warehouse'],['verification','verification','warehouse'],['packing','packing','warehouse'],['dispatch','dispatch','warehouse'],['wh-doc','doc','warehouse'],
   ['report-sales','reportSales','reports'],['report-orders','reportOrders','reports'],['report-inventory','reportInventory','reports'],['report-customers','reportCustomers','reports'],
   ['marketing','future','future'],['integrations','future','future'],
-  ['users','users','admin'],['roles','roles','admin'],['config','config','admin'],['audit','audit','admin'],
-  ['shop','shop','portal'],['cart','cart','portal'],['portal-upload','upload','portal'],['my-orders','myOrders','portal'],['my-order','order','portal']
+  ['org','org','admin'],['import','importData','import'],['users','users','admin'],['roles','roles','admin'],['config','config','admin'],['audit','audit','admin'],
+  ['shop','shop','portal'],['cart','cart','portal'],['portal-upload','upload','portal'],['my-orders','myOrders','portal'],['my-order','order','portal'],['my-doc','doc','portal']
 ];
 function resolve(hash){
   const sorted = ROUTES.slice().sort((a,b)=>b[0].length-a[0].length);
