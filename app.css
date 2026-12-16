@@ -399,3 +399,10 @@ tr.ps-msg td{padding-top:0;border-top:0}
 .chip-x{background:none;border:0;padding:0 0 0 2px;margin:0;color:inherit;cursor:pointer;display:inline-flex;opacity:.7}
 .chip-x:hover{opacity:1}
 .chip-x .ic{width:12px;height:12px}
+
+/* list vs customer price */
+.pbox{display:flex;flex-direction:column;gap:2px;margin-top:auto}
+.pb-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.pb-row.price{margin-top:0}
+.strike{text-decoration:line-through;color:var(--color-text-muted,#6b7280)}
+.pb-save{color:var(--color-success,#0f8a5f);font-weight:600}

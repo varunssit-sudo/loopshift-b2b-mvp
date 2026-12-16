@@ -480,7 +480,7 @@ UI.pickProduct=pickProduct;
 const shopInit=()=>{ UI.state.cart=[]; UI.state.shop={q:'',cat:''}; }; shopInit(); UI.stateInit.push(shopInit);
 V.shop=function(){
   const c=E.customer(E.session().cust);
-  return `<div class="page"><div class="ph"><div><h1>Shop</h1><p class="sub">${esc(c.name)} · your prices shown</p></div><div class="ph-a"><a class="btn" href="#portal-upload">${UI.icon('upload')}Upload a handwritten order</a><a class="btn primary" href="#cart">${UI.icon('shop')}Cart (${UI.state.cart.length})</a></div></div>
+  return `<div class="page"><div class="ph"><div><h1>Shop</h1><p class="sub">${esc(c.name)} · list price and your price shown</p></div><div class="ph-a"><a class="btn" href="#portal-upload">${UI.icon('upload')}Upload a handwritten order</a><a class="btn primary" href="#cart">${UI.icon('shop')}Cart (${UI.state.cart.length})</a></div></div>
    <div class="toolbar"><input type="search" placeholder="Search products" value="${esc(UI.state.shop.q)}" data-on="shop-q" data-live id="shop-q"></div>
    <div class="toolbar cats"><button class="tab ${!UI.state.shop.cat?'on':''}" data-act="shop-cat" data-v="">All</button>${E.cats().map(k=>`<button class="tab ${UI.state.shop.cat===k.id?'on':''}" data-act="shop-cat" data-v="${k.id}">${esc(k.name)}</button>`).join('')}</div>
    ${favStrip(c)}
@@ -492,9 +492,14 @@ function favStrip(c){
   if(!top.length||UI.state.shop.q||UI.state.shop.cat) return '';
   return `<div class="card"><div class="card-h"><h2>You often order</h2></div><div class="shop-grid small">${top.map(shopCard).join('')}</div></div>`;
 }
+function priceBox(pr,p){
+  const list=pr.list!=null?pr.list:p.price, diff=Math.round((list-pr.price)*100)/100, pct=list?Math.round(Math.abs(diff)/list*1000)/10:0;
+  const why=pr.source==='Special price'?'Your special price':pr.source==='List price'?'Your price':'Your price ('+esc(pr.source.toLowerCase())+')';
+  return `<span class="pbox"><span class="pb-row"><span class="muted small">List price</span><span class="num ${diff>0?'strike':''}">${UI.m2(list)}</span></span><span class="pb-row price"><span class="small">${why}</span><b class="num">${UI.m2(pr.price)} <span class="muted small">/ ${esc(p.sellUnit)}</span></b></span>${diff>0?`<span class="pb-save small">You save ${UI.m2(diff)} (${pct}%)</span>`:diff<0?`<span class="muted small">${pct}% above list for your account type</span>`:''}</span>`;
+}
 function shopCard(p){
   const cid=E.session().cust; const pr=E.priceFor(cid,p.sku); const inC=UI.state.cart.find(l=>l.sku===p.sku); const A_=E.bal(p.sku).A;
-  return `<div class="shop-c">${UI.thumb(p,64)}<b>${esc(p.name)}</b><span class="hi small">${esc(p.hi)}</span><span class="price">${UI.m2(pr.price)} <span class="muted small">/ ${esc(p.sellUnit)}${pr.source==='Special price'?' · your special price':''}</span></span><span class="small ${A_>0?'ok-t':'bad-t'}">${A_>0?'In stock':'Out of stock'}</span>
+  return `<div class="shop-c">${UI.thumb(p,64)}<b>${esc(p.name)}</b><span class="hi small">${esc(p.hi)}</span>${priceBox(pr,p)}<span class="small ${A_>0?'ok-t':'bad-t'}">${A_>0?'In stock':'Out of stock'}</span>
    ${inC?`<div class="stepper"><button data-act="cart-dec" data-sku="${p.sku}" aria-label="Less">${UI.icon('minus')}</button><input type="number" value="${inC.q}" min="0" data-on="cart-q" data-sku="${p.sku}" aria-label="Quantity"><button data-act="cart-inc" data-sku="${p.sku}" aria-label="More">${UI.icon('plus')}</button></div>`:`<button class="btn sm primary" data-act="cart-inc" data-sku="${p.sku}">${UI.icon('plus')}Add</button>`}</div>`;
 }
 function shopGrid(){ const list=UI.searchProducts(UI.state.shop.q,{cat:UI.state.shop.cat}).slice(0,60); return `<div class="shop-grid">${list.map(shopCard).join('')||'<p class="muted">No products match.</p>'}</div>`; }
@@ -505,13 +510,13 @@ A['cart-inc']=el=>{ const l=UI.state.cart.find(x=>x.sku===el.dataset.sku); if(l)
 A['cart-dec']=el=>{ const i=UI.state.cart.findIndex(x=>x.sku===el.dataset.sku); if(i<0) return; UI.state.cart[i].q--; if(UI.state.cart[i].q<=0) UI.state.cart.splice(i,1); cartChange(); };
 ON['cart-q']=el=>{ const i=UI.state.cart.findIndex(x=>x.sku===el.dataset.sku); if(i<0) return; const q=+el.value||0; if(q<=0) UI.state.cart.splice(i,1); else UI.state.cart[i].q=q; cartChange(); };
 V.cart=function(){
-  const cid=E.session().cust; const c=E.customer(cid); let taxable=0,tax=0;
-  const rows=UI.state.cart.map(l=>{ const p=E.product(l.sku); const pr=E.priceFor(cid,l.sku); taxable+=pr.price*l.q; tax+=pr.price*l.q*p.gst/100;
-    return `<div class="cart-l">${UI.thumb(p,40)}<div class="cl-main"><b>${esc(p.name)}</b><div class="muted small">${UI.m2(pr.price)} / ${esc(p.sellUnit)} · GST ${p.gst}%</div></div><div class="stepper"><button data-act="cart-dec" data-sku="${p.sku}" aria-label="Less">${UI.icon('minus')}</button><input type="number" value="${l.q}" min="0" data-on="cart-q" data-sku="${p.sku}" aria-label="Quantity"><button data-act="cart-inc" data-sku="${p.sku}" aria-label="More">${UI.icon('plus')}</button></div><b class="num">${UI.m2(pr.price*l.q)}</b></div>`; }).join('');
+  const cid=E.session().cust; const c=E.customer(cid); let taxable=0,tax=0,listTot=0;
+  const rows=UI.state.cart.map(l=>{ const p=E.product(l.sku); const pr=E.priceFor(cid,l.sku); taxable+=pr.price*l.q; tax+=pr.price*l.q*p.gst/100; listTot+=(pr.list!=null?pr.list:p.price)*l.q;
+    return `<div class="cart-l">${UI.thumb(p,40)}<div class="cl-main"><b>${esc(p.name)}</b><div class="muted small">${pr.list!=null&&pr.list!==pr.price?`<span class="strike">${UI.m2(pr.list)}</span> `:''}${UI.m2(pr.price)} / ${esc(p.sellUnit)} · GST ${p.gst}%</div></div><div class="stepper"><button data-act="cart-dec" data-sku="${p.sku}" aria-label="Less">${UI.icon('minus')}</button><input type="number" value="${l.q}" min="0" data-on="cart-q" data-sku="${p.sku}" aria-label="Quantity"><button data-act="cart-inc" data-sku="${p.sku}" aria-label="More">${UI.icon('plus')}</button></div><b class="num">${UI.m2(pr.price*l.q)}</b></div>`; }).join('');
   return `<div class="page narrow"><div class="ph"><div><a class="crumb" href="#shop">${UI.icon('back')}Shop</a><h1>Cart</h1><p class="sub">${esc(c.name)}</p></div></div>
    <div class="card">${rows||'<p class="muted">Your cart is empty.</p>'}
    ${rows?`<label class="f">Note for the warehouse<input id="cart-note" placeholder="Optional, for example: deliver before 10 am"></label>
-   <div class="totals"><div><span>Taxable value</span><b>${UI.m2(taxable)}</b></div><div><span>GST</span><b>${UI.m2(tax)}</b></div><div class="grand"><span>Total</span><b>${UI.m2(taxable+tax)}</b></div></div>
+   <div class="totals">${listTot>taxable+0.004?`<div><span>At list prices</span><b class="strike muted">${UI.m2(listTot)}</b></div><div class="pb-save"><span>Your prices save you</span><b>${UI.m2(listTot-taxable)}</b></div>`:''}<div><span>Taxable value</span><b>${UI.m2(taxable)}</b></div><div><span>GST</span><b>${UI.m2(tax)}</b></div><div class="grand"><span>Total</span><b>${UI.m2(taxable+tax)}</b></div></div>
    <div class="btn-row"><button class="btn primary" data-act="cart-place">${UI.icon('check')}Place order</button></div><p class="muted small">${E.cfg().portalApproval?'The team confirms portal orders before stock is reserved.':'Stock is reserved as soon as you place the order.'}</p>`:'<a class="btn" href="#shop">Browse products</a>'}</div></div>`;
 };
 A['cart-place']=()=>{ const o=E.createOrder({cust:E.session().cust, ch:'portal', lines:UI.state.cart, note:(document.getElementById('cart-note')||{}).value||''}); UI.state.cart=[]; UI.toast('Order '+o.id+' placed','ok'); UI.go('my-order-'+o.id); };
