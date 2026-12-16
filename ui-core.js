@@ -225,6 +225,10 @@ const ACT_PERMS = {
   'cat-csv':['export'], 'cl-csv':['export'], 'orders-csv':['export'], 'r-csv':['export'], 'rp-csv':['export'], 'stock-csv':['export'], 'cloud-download':['export'],
   'cloud-xlsx-open':['owner'], 'user-add':['owner'], 'user-save':['owner'], 'user-edit':['owner'], 'user-remove':['owner'], 'user-remove-go':['owner'],
   'role-add':['owner'], 'role-save':['owner'], 'role-edit':['owner'], 'role-reset':['owner'], 'role-del':['owner'],
+  'pay-open':['credit','customers_edit'], 'cp-clear':['prices_edit'],
+  'grp-new':['products_edit'], 'grp-edit':['products_edit'], 'grp-del':['products_edit'], 'grp-del-ok':['products_edit'],
+  'ci-pick':['customers_edit'], 'ci-add':['customers_edit'], 'ci-add-hist':['customers_edit'], 'ci-rm':['customers_edit'], 'ci-rm-ok':['customers_edit'],
+  'rcv-csv':['export'], 'ex-csv':['export'],
   'acct-add':['owner'], 'acct-edit':['owner'], 'acct-save':['owner'], 'acct-update':['owner'], 'acct-remove':['owner']
 };
 const ON_PERMS = { 'disc':['prices_edit'], 'cp-set':['prices_edit'], 'ed-q':ORD_EDIT, 'ed-qty':ORD_EDIT, 'ed-note':ORD_EDIT, 'ed-cust-q':ORD_EDIT, 'rv-ok':REVIEW, 'rv-sku':REVIEW, 'rv-why':REVIEW, 'rv-q':REVIEW, 'pk-ok':['warehouse_pick'], 'pk-q':['warehouse_pick'] };

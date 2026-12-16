@@ -191,11 +191,17 @@ begin
       return 'You don''t have permission to change payment terms or credit limits'; end if;
     if p_old is not null and p_new is not null and 'disc' = any(v_keys) and not p_perms && array['prices_edit'] then
       return 'You don''t have permission to change prices'; end if;
+    -- a new customer gets the standard credit limit and no payment terms unless the person may set them
+    if p_old is null and p_new is not null and not p_perms && array['credit']
+       and ((p_new ? 'credit' and (p_new->>'credit') is distinct from '50000') or coalesce(p_new->>'terms','') <> '') then
+      return 'You don''t have permission to change payment terms or credit limits'; end if;
     if p_old is not null and p_new is not null and v_keys <@ array['disc'] then return null; end if;
     if p_old is not null and p_new is not null and v_keys <@ array['outstanding'] then
-      v_need := array['customers_edit','warehouse_dispatch'];
+      v_need := array['customers_edit','warehouse_dispatch','credit'];
+    elsif p_old is not null and p_new is not null and v_keys <@ array['outstanding','payments'] then
+      v_need := array['customers_edit','credit']; v_what := 'record payments';
     else v_need := array['customers_edit']; end if;
-    v_what := 'add or edit customers';
+    v_what := coalesce(v_what, 'add or edit customers');
   elsif p_kind = 'special' then
     v_need := case when p_new is null then array['prices_edit'] else array['prices_edit','orders_approve'] end; v_what := 'change customer prices';
   elsif p_kind = 'specialPct' then
@@ -213,13 +219,17 @@ begin
     if p_old is not null or p_new is null then return 'Stock movements can''t be changed or removed, only added'; end if;
     v_need := case when p_new->>'type' in ('RESERVE','RELEASE') then array['orders_create','orders_approve','orders_cancel','warehouse_pick']
                    when p_new->>'type' = 'ISSUE' then array['warehouse_dispatch']
+                   when p_new->>'type' = 'RECEIPT' and p_new ? 'po' then array['inventory_adjust','purchase']
                    else array['inventory_adjust'] end;
     v_what := 'record this stock movement';
   elsif p_kind = 'setting' then
     if p_new is null then return 'Only an owner can remove settings'; end if;
     if p_id = 'counters' then return null; end if;
     if p_id = 'cfg' then
-      if exists(select 1 from unnest(coalesce(v_keys, array(select jsonb_object_keys(p_new)))) k where k <> 'catDisc') and not p_perms && array['config'] then
+      if exists(select 1 from unnest(coalesce(v_keys, array(select jsonb_object_keys(p_new)))) k where k not in ('catDisc','company')) and not p_perms && array['config'] then
+        return 'You don''t have permission to change configuration'; end if;
+      -- the company name follows the organization profile
+      if 'company' = any(coalesce(v_keys, array(select jsonb_object_keys(p_new)))) and not p_perms && array['config','org'] then
         return 'You don''t have permission to change configuration'; end if;
       if (p_old is null or 'catDisc' = any(v_keys)) and p_new ? 'catDisc' and not p_perms && array['prices_edit'] then
         return 'You don''t have permission to change prices'; end if;
