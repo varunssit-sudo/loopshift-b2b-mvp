@@ -45,13 +45,13 @@ UI.stateInit.push(()=>{ UI.state.imp={kind:'items', plan:null, file:'', mode:'hi
 
 /* ---------- templates ---------- */
 const headerOf = f=>f.l+(f.req?' *':'');
-async function xlsxTemplate(k, withData){
+async function xlsxTemplate(k, withData, given, fileName){
   const K=KINDS[k], F=K.spec(), X=await UI.loadExcel(); const wb=new X.Workbook(); wb.creator='LoopShift Commerce';
   const ws=wb.addWorksheet('Data', {views:[{state:'frozen', ySplit:1}]});
   ws.columns=F.map(f=>({header:headerOf(f), key:f.k, width:Math.max(12, Math.min(36, f.l.length+4))}));
   ws.getRow(1).eachCell((c,i)=>{ const f=F[i-1]; c.font={bold:true, color:{argb:f.req?'FFFFFFFF':'FF1B2433'}}; c.fill={type:'pattern', pattern:'solid', fgColor:{argb:f.req?NAVY:'FFE6EAF2'}}; c.alignment={vertical:'middle', wrapText:true}; c.note=(f.req?'Required. ':'Optional. ')+(f.h||''); });
   ws.getRow(1).height=32;
-  const rows = withData && K.current ? K.current() : [];
+  const rows = given ? given : withData && K.current ? K.current() : [];
   rows.forEach(r=>ws.addRow(F.map(f=>r[f.k]==null?'':r[f.k])));
   // lists and drop-downs
   const L=E.importLists(); const ls=wb.addWorksheet('Lists'); let col=1;
@@ -71,7 +71,7 @@ async function xlsxTemplate(k, withData){
   ins.addRow(['Upload the file on the Bulk import page. Nothing is created until every row passes the checks, or you choose to skip the rows with problems.']);
   wb.views=[{activeTab:0}];
   const buf=await wb.xlsx.writeBuffer();
-  UI.saveBlob(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), 'loopshift-'+K.file+(withData?'-current':'-template')+'.xlsx');
+  UI.saveBlob(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), (fileName||('loopshift-'+K.file+(withData?'-current':'-template')))+'.xlsx');
 }
 function csvTemplate(k){ const F=KINDS[k].spec(); UI.csv('loopshift-'+KINDS[k].file+'-template', [F.map(headerOf), F.map(f=>KINDS[k].example[f.k]==null?'':KINDS[k].example[f.k])]); }
 
@@ -150,10 +150,11 @@ function rowsFromTallyXml(text){
   const doc=new DOMParser().parseFromString(text,'application/xml');
   if(doc.getElementsByTagName('parsererror').length) throw new Error('That XML file could not be read. Export it again from TallyPrime');
   const vs=[...doc.getElementsByTagName('VOUCHER')]; if(!vs.length) throw new Error('No vouchers found. In TallyPrime, export the Sales vouchers (Day Book or Sales Register) as XML');
-  const rows=[]; let skipType=0, skipCancel=0, noItems=0, n=0;
+  const rows=[]; let skipType=0, skipCancel=0, noItems=0, n=0, ours=0;
   vs.forEach(v=>{ const type=tx(v,'VOUCHERTYPENAME')||v.getAttribute('VCHTYPE')||'';
     if(!/sale/i.test(type) || /purchase/i.test(type) || /credit\s*note|return/i.test(type)){ skipType++; return; }
     if(/^yes$/i.test(tx(v,'ISCANCELLED')) || /^yes$/i.test(tx(v,'ISDELETED'))){ skipCancel++; return; }
+    if(/^LoopShift-/.test(v.getAttribute('REMOTEID')||'')){ ours++; return; }   // sent from LoopShift, so the order is already here
     const date=tx(v,'DATE'), vno=tx(v,'VOUCHERNUMBER')||tx(v,'REFERENCE'), party=tx(v,'PARTYLEDGERNAME')||tx(v,'PARTYNAME'), nar=tx(v,'NARRATION');
     let items=[...v.getElementsByTagName('ALLINVENTORYENTRIES.LIST')]; if(!items.length) items=[...v.getElementsByTagName('INVENTORYENTRIES.LIST')];
     items=items.filter(e=>tx(e,'STOCKITEMNAME'));
@@ -161,7 +162,8 @@ function rowsFromTallyXml(text){
     items.forEach((e,i)=>{ const q=tx(e,'BILLEDQTY')||tx(e,'ACTUALQTY'); const rate=tx(e,'RATE'); const amt=tx(e,'AMOUNT');
       rows.push({_row:'Voucher '+(vno||n)+(items.length>1?' line '+(i+1):''), date, voucher:vno, party, item:tx(e,'STOCKITEMNAME'), qty:q, rate:rate.split('/')[0], unit:(rate.split('/')[1]||'').trim(), amount:amt?Math.abs(+amt.replace(/[^\d.\-]/g,'')||0):'', narration:nar}); }); });
   const notes=[]; if(skipType) notes.push(skipType+' voucher'+(skipType===1?' is not a sale':'s are not sales')+' and were left out'); if(skipCancel) notes.push(skipCancel+' cancelled voucher'+(skipCancel===1?' was':'s were')+' left out'); if(noItems) notes.push(noItems+' voucher'+(noItems===1?' has':'s have')+' no stock items (accounting invoices) and were left out');
-  if(!rows.length) throw new Error('No sales vouchers with stock items were found in that file'+(notes.length?'. '+notes.join('. '):''));
+  if(ours) notes.push(ours+' voucher'+(ours===1?' was':'s were')+' sent from LoopShift and '+(ours===1?'is':'are')+' already here');
+  if(!rows.length) throw new Error('No sales vouchers with stock items were found'+(notes.length?'. '+notes.join('. '):''));
   return {rows, missing:[], unknown:[], notes};
 }
 async function readFile(k, file){
@@ -288,6 +290,10 @@ A['imp-run']=el=>{
   UI.toast(msg,'ok'); Object.assign(st,{plan:null, raw:null, file:'', flt:''});
   UI.go(k==='items'?'catalogue':k==='groups'?'item-groups':k==='customers'?'customers':k==='vendors'?'vendors':'orders');
 };
+/* for the Tally page: open the import preview with rows pulled from Tally, or download them to fill in */
+UI.rowsFromTallyXml = rowsFromTallyXml;
+UI.importPreview = function(k, raw, label){ const st=UI.state.imp; Object.assign(st, {kind:k, raw, plan:build(k, raw), file:label, flt:'', pics:null}); UI.go('import-'+k); };
+UI.importTemplate = (k, rows, name)=>xlsxTemplate(k, false, rows, name);
 })();
 
 /* Import buttons on the lists they fill */

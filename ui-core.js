@@ -161,7 +161,7 @@ const NAV = [
   {g:'Warehouse operations', icon:'warehouse', area:'warehouse', items:[['picking','Picking sheets'],['verification','Picking verification'],['packing','Packing'],['dispatch','Dispatch']]},
   {g:'Reports', icon:'reports', area:'reports', items:[['report-sales','Sales'],['report-orders','Orders'],['report-inventory','Inventory'],['report-customers','Customers']]},
   {g:'Marketing', icon:'marketing', area:'future', items:[['marketing','Planned for later']], future:true},
-  {g:'Integrations', icon:'integrations', area:'future', items:[['integrations','TallyPrime']], future:true},
+  {g:'Integrations', icon:'integrations', area:'tally', items:[['tally','TallyPrime']]},
   {g:'Administration', icon:'admin', area:'admin', items:[['org','Company profile'],['users','Users'],['roles','Roles'],['config','Configuration'],['import','Import data'],['audit','Audit logs']]}
 ];
 const PORTAL_NAV = [{g:'My account', icon:'shop', area:'portal', items:[['shop','Shop'],['cart','Cart'],['portal-upload','Upload a handwritten order'],['my-orders','My orders']]}];
@@ -170,7 +170,7 @@ const PORTAL_NAV = [{g:'My account', icon:'shop', area:'portal', items:[['shop',
 const AREA_PERMS = {
   dashboard:['dashboard'], orders:['orders_create','orders_review','orders_approve'], products:['products_edit'],
   customers:['customers_edit'], intel:['intel'], reports:['reports'], warehouse:['warehouse_pick','warehouse_dispatch'],
-  admin:['owner'], future:['dashboard'], purchase:['purchase'], import:['import'], credit:['credit']
+  admin:['owner'], future:['dashboard'], tally:['tally'], purchase:['purchase'], import:['import'], credit:['credit']
 };
 function can(area){
   if(area==='portal') return E.isPortal();
@@ -191,7 +191,7 @@ const ROUTE_PERMS = {
   'classification':['intel'], 'ageing':['intel'], 'replenishment':['intel'],
   'picking':['warehouse_pick'], 'pick':['warehouse_pick'], 'verification':['warehouse_pick'], 'packing':['warehouse_dispatch'], 'dispatch':['warehouse_dispatch'],
   'report-sales':['reports'], 'report-orders':['reports'], 'report-inventory':['reports'], 'report-customers':['reports'],
-  'marketing':['dashboard'], 'integrations':['dashboard'],
+  'marketing':['dashboard'], 'integrations':['tally'], 'tally':['tally'],
   'users':['owner'], 'roles':['owner'], 'config':['config'], 'audit':['audit'], 'org':['org'], 'import':['import'],
   'item-groups':['products_view','products_edit','prices_edit'], 'expiry':['inventory_view','inventory_adjust'], 'receivables':['customers_view','customers_edit','credit'],
   'vendors':['purchase'], 'vendor':['purchase'], 'purchase-orders':['purchase'], 'po-new':['purchase'], 'po-edit':['purchase'], 'po-print':['purchase'], 'po':['purchase'],
@@ -229,6 +229,8 @@ const ACT_PERMS = {
   'grp-new':['products_edit'], 'grp-edit':['products_edit'], 'grp-del':['products_edit'], 'grp-del-ok':['products_edit'],
   'ci-pick':['customers_edit'], 'ci-add':['customers_edit'], 'ci-add-hist':['customers_edit'], 'ci-rm':['customers_edit'], 'ci-rm-ok':['customers_edit'],
   'rcv-csv':['export'], 'ex-csv':['export'],
+  'tly-save':['tally'], 'tly-test':['tally'], 'tly-key-save':['tally'], 'tly-key-clear':['tally'], 'tly-pull':['tally'], 'tly-link':['tally'], 'tly-review':['tally','import'], 'tly-fill':['tally'],
+  'tly-send':['tally'], 'tly-retry':['tally'], 'tly-retry-all':['tally'], 'tly-queue':['tally'], 'tly-log-csv':['tally'],
   'acct-add':['owner'], 'acct-edit':['owner'], 'acct-save':['owner'], 'acct-update':['owner'], 'acct-remove':['owner']
 };
 const ON_PERMS = { 'disc':['prices_edit'], 'cp-set':['prices_edit'], 'ed-q':ORD_EDIT, 'ed-qty':ORD_EDIT, 'ed-note':ORD_EDIT, 'ed-cust-q':ORD_EDIT, 'rv-ok':REVIEW, 'rv-sku':REVIEW, 'rv-why':REVIEW, 'rv-q':REVIEW, 'pk-ok':['warehouse_pick'], 'pk-q':['warehouse_pick'] };
@@ -268,7 +270,7 @@ const ROUTES = [ // [prefix, view, area]
   ['classification','classification','intel'],['ageing','ageing','intel'],['replenishment','replenishment','intel'],
   ['picking','picking','warehouse'],['pick','pick','warehouse'],['verification','verification','warehouse'],['packing','packing','warehouse'],['dispatch','dispatch','warehouse'],['wh-doc','doc','warehouse'],
   ['report-sales','reportSales','reports'],['report-orders','reportOrders','reports'],['report-inventory','reportInventory','reports'],['report-customers','reportCustomers','reports'],
-  ['marketing','future','future'],['integrations','future','future'],
+  ['marketing','future','future'],['integrations','tally','tally'],['tally','tally','tally'],
   ['org','org','admin'],['import','importData','import'],['users','users','admin'],['roles','roles','admin'],['config','config','admin'],['audit','audit','admin'],
   ['no-access','noAccess','none'],
   ['shop','shop','portal'],['cart','cart','portal'],['portal-upload','upload','portal'],['my-orders','myOrders','portal'],['my-order','order','portal'],['my-doc','doc','portal']

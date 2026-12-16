@@ -1,6 +1,6 @@
 /* LoopShift Commerce: turns the app's data into database rows and back.
    Each row is [kind, id, data]. Kinds: product, customer, order, movement, special, specialPct, custItems,
-   vendor, po, learning, audit, setting (cfg, roles, org, groups, counters). The app keeps the company profile, logo and item groups
+   vendor, po, learning, audit, setting (cfg, roles, org, groups, tally, tallyLog, counters). The app keeps the company profile, logo and item groups
    in cfg; here they are saved as the org and groups settings. Saving only sends the rows that changed since the last save.
    Photos of handwritten notes are not stored. */
 (function(root){
@@ -31,6 +31,9 @@ function fromState(st){
   add('setting', 'roles', Object.assign({}, st.roles||{}));
   if(Object.keys(org).length) add('setting', 'org', org);
   if(groups) add('setting', 'groups', {list:groups});
+  // Tally connection settings and its sync log need the tally permission, so they are settings of their own
+  if(st.tally) add('setting', 'tally', Object.assign({}, st.tally));
+  if(st.tallyLog && st.tallyLog.length) add('setting', 'tallyLog', {list:st.tallyLog});
   add('setting', 'counters', {nextOrderNumber:st.seq, nextReceiptNumber:st.grn, nextAdjustmentNumber:st.adj, startedAt:st.t0, aliases:st.aliases||{}, nextVendor:st.venSeq, nextPO:st.poSeq, nextPayment:st.paySeq, nextGroup:st.groupSeq});
   return rows;
 }
@@ -56,6 +59,8 @@ function toState(rows){
   st.roles = set.roles||{};
   if(set.org){ const o=Object.assign({}, set.org); if(o.profile!==undefined){ st.cfg.org=o.profile; delete o.profile; } if(o.logo!==undefined){ st.cfg.orgLogo=o.logo; delete o.logo; } if(Object.keys(o).length) st.org=o; }
   if(set.groups && Array.isArray(set.groups.list)) st.cfg.groups=set.groups.list;
+  if(set.tally) st.tally=set.tally;
+  if(set.tallyLog && Array.isArray(set.tallyLog.list)) st.tallyLog=set.tallyLog.list;
   const k = set.counters||{};
   st.seq = +k.nextOrderNumber||null; st.grn = +k.nextReceiptNumber||null; st.adj = +k.nextAdjustmentNumber||null; st.t0 = +k.startedAt||null; st.aliases = k.aliases||{};
   ['venSeq','nextVendor','poSeq','nextPO','paySeq','nextPayment','groupSeq','nextGroup'].reduce((a,x,i,arr)=>{ if(i%2===0 && k[arr[i+1]]!=null) st[x]=+k[arr[i+1]]; return a; }, 0);

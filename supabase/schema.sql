@@ -121,7 +121,7 @@ create or replace function public.all_perms() returns text[]
 language sql immutable set search_path = '' as $$
   select array['dashboard','orders_view','orders_create','orders_review','orders_price','orders_approve','orders_credit',
     'orders_cancel','warehouse_pick','warehouse_dispatch','products_view','products_edit','prices_edit','customers_view',
-    'customers_edit','credit','inventory_view','inventory_adjust','purchase','intel','reports','import','export','org','config','audit']
+    'customers_edit','credit','inventory_view','inventory_adjust','purchase','intel','reports','import','export','tally','org','config','audit']
 $$;
 create or replace function public.builtin_role_perms(p_role text) returns text[]
 language sql immutable set search_path = '' as $$
@@ -180,12 +180,16 @@ begin
   end if;
   if p_kind = 'product' then
     if p_old is not null and p_new is not null then
+      -- linking an item to its Tally stock item name and unit
+      if v_keys <@ array['tallyItem','tallyUnit'] and p_perms && array['tally'] then return null; end if;
       if v_keys && array['price','floor'] and not p_perms && array['prices_edit'] then return 'You don''t have permission to change prices'; end if;
       if exists(select 1 from unnest(v_keys) k where k not in ('price','floor')) and not p_perms && array['products_edit'] then return 'You don''t have permission to edit products'; end if;
       return null;
     end if;
     v_need := array['products_edit']; v_what := 'add, edit or remove products';
   elsif p_kind = 'customer' then
+    -- linking a customer to its Tally ledger name
+    if p_old is not null and p_new is not null and v_keys <@ array['tally'] and p_perms && array['tally'] then return null; end if;
     -- payment terms and credit limit need the credit permission; the discount on all items needs prices_edit
     if p_old is not null and p_new is not null and v_keys && array['credit','terms'] and not p_perms && array['credit'] then
       return 'You don''t have permission to change payment terms or credit limits'; end if;
@@ -237,6 +241,7 @@ begin
     end if;
     if p_id = 'org' then v_need := array['org']; v_what := 'edit the organization profile';
     elsif p_id = 'groups' then v_need := array['products_edit']; v_what := 'change item groups';
+    elsif p_id in ('tally','tallyLog') then v_need := array['tally']; v_what := 'change the Tally connection';
     else return 'Only an owner can change '||p_id; end if;
   elsif p_kind = 'order' then
     if p_new is null then return 'Only an owner can remove orders'; end if;
@@ -247,6 +252,8 @@ begin
        and not p_perms && array['orders_price'] then
       return 'You don''t have permission to change the price on an order line';
     end if;
+    -- recording what happened when the order was sent to Tally
+    if p_old is not null and v_keys <@ array['tallyOut'] and p_perms && array['tally'] then return null; end if;
     s_old := p_old->>'st'; s_new := p_new->>'st';
     if s_new = 'Confirmed' and (s_old is null or s_old in ('Draft','Pending approval')) then
       if p_credit_block and p_new ? 'creditFlag' and not p_perms && array['orders_credit'] then

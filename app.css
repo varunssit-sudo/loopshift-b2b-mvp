@@ -548,3 +548,7 @@ img.pimg{object-fit:cover;background:var(--color-surface-2)}
   .doc{border:0;padding:0;max-width:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .doc-t tr{break-inside:avoid}
 }
+/* TallyPrime page */
+.steps-list{margin:0 0 8px;padding-left:20px;display:grid;gap:6px}
+.toolbar .sep{flex:1}
+.hist li .btn.sm{align-self:flex-start;margin-top:4px}

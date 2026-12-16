@@ -59,6 +59,7 @@ E.PERMS = [
   ['reports','Reports','See reports'],
   ['import','Data','Bulk import products, customers, stock and orders'],
   ['export','Data','Download data as Excel or CSV files'],
+  ['tally','Data','Set up the Tally connection, and pull from and send to Tally'],
   ['org','Administration','Edit the organization profile'],
   ['config','Administration','Change configuration'],
   ['audit','Administration','See audit logs']
@@ -590,6 +591,134 @@ E.placeOfSupply = function(o){
   return {code, state: GST_STATES[code]||'', inter: !!code && code!==E.org().stateCode};
 };
 E.invoiceNo = o=> o.disp && o.disp.invoice ? o.disp.invoice : '';
+
+/* ---------------- TallyPrime sync ----------------
+   The wholesaler runs the LoopShift Tally Connector (tally-connector/) on the computer with TallyPrime. The app talks
+   to the connector, never to Tally itself. Settings are shared (st.tally, saved as their own setting, so they need the
+   tally permission); the connector key stays in each browser. An order waiting for Tally carries
+   o.tallyOut = {so:{st,...}, inv:{st,...}}: 'so' is the Sales Order sent when it is confirmed, 'inv' the Sales invoice
+   sent when it is dispatched. st is queued, sent, failed or skipped. The screen (ui-tally.js) does the sending. */
+const TALLY_DEFAULT = {url:'', company:'', send:'off', orderType:'Sales Order', invoiceType:'Sales', salesLedger:'Sales', salesLedgerInter:'',
+  cgst:'CGST', sgst:'SGST', igst:'IGST', roundOff:'', partyGroup:'Sundry Debtors', godown:'Main Location', custType:''};
+E.TALLY_DEFAULT = TALLY_DEFAULT;
+E.TALLY_SEND = {off:'Don\'t send', orders:'Confirmed orders, as Sales Orders', invoices:'Dispatched orders, as Sales invoices', both:'Both: a Sales Order when confirmed and a Sales invoice when dispatched'};
+E.tallyCfg = ()=>Object.assign({}, TALLY_DEFAULT, (st && st.tally)||{});
+E.tallyReady = ()=>{ const t=E.tallyCfg(); return !!(t.url && t.company); };
+function tallyUrlOk(u){
+  let x; try{ x=new URL(u); }catch(e){ return 'Connector address should look like http://127.0.0.1:9100 or https://something.trycloudflare.com'; }
+  if(!/^https?:$/.test(x.protocol) || x.username || x.password || x.search || x.hash) return 'Connector address should be just the address, like http://127.0.0.1:9100';
+  if(x.protocol==='http:' && !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(x.hostname)) return 'A plain http address works only on the same computer (127.0.0.1). For another computer, use the https address the connector prints when started with the internet link';
+  return '';
+}
+E.tallyUrlProblem = tallyUrlOk;
+E.setTally = function(patch){ need('tally');
+  const t = E.tallyCfg(), ch=[];
+  Object.keys(TALLY_DEFAULT).forEach(k=>{ if(patch[k]===undefined) return; let v=String(patch[k]==null?'':patch[k]).replace(/\s+/g,' ').trim(); if(v.length>200) throw new Error('Keep Tally names under 200 characters'); if(k==='url') v=v.replace(/\/+$/,''); if(v!==t[k]){ t[k]=v; ch.push(k); } });
+  if(!t.url) throw new Error('Paste the connector address. It is shown when the LoopShift Tally Connector starts');
+  const up = tallyUrlOk(t.url); if(up) throw new Error(up);
+  if(!t.company) throw new Error('Choose the Tally company. Press Test connection to see the companies open in Tally');
+  if(!E.TALLY_SEND[t.send]) throw new Error('Choose what to send to Tally');
+  ['orderType','invoiceType','salesLedger','cgst','sgst','igst','partyGroup','godown'].forEach(k=>{ if(!t[k]) throw new Error('Fill in every required Tally name'); });
+  if(t.custType && !(LS.CAT_DISC||{}).hasOwnProperty(t.custType)) throw new Error('Choose a customer type from the list');
+  st.tally = t; if(ch.length) tallyNote('Settings changed', ch.join(', '), true);
+  log('Changed Tally settings', ch.join(', ')||'no change'); save(); return E.tallyCfg();
+};
+E.tallyLog = ()=>(st && st.tallyLog)||[];
+function tallyNote(what, detail, ok, ref){
+  st.tallyLog = st.tallyLog||[];
+  st.tallyLog.unshift({ts:nowFn(), who: st.session.role==='Customer portal' ? 'Portal' : user().name, what, detail:String(detail||'').slice(0,600), ok:!!ok, ref:ref||''});
+  if(st.tallyLog.length>150) st.tallyLog.length=150;
+}
+E.tallyNote = function(what, detail, ok, ref){ need('tally'); tallyNote(what, detail, ok, ref); save(); };
+const TALLY_KINDS = {so:'Sales Order', inv:'Sales invoice'};
+E.TALLY_KINDS = TALLY_KINDS;
+function tallyWants(kind){ const s=E.tallyCfg().send; return E.tallyReady() && (s==='both' || (kind==='so' && s==='orders') || (kind==='inv' && s==='invoices')); }
+function tallyQueue(o, kind){
+  if(o.tally || o.ch==='tally' || !tallyWants(kind)) return;   // orders that came from Tally are already there
+  const t = (o.tallyOut = o.tallyOut||{});
+  if(t[kind] && t[kind].st==='sent') return;
+  t[kind] = {st:'queued', at:nowFn(), tries:(t[kind]&&t[kind].tries)||0};
+  if(E.onTallyQueue) setTimeout(()=>{ try{ E.onTallyQueue(o.id, kind); }catch(e){} }, 0);
+}
+E.tallyQueue = function(id, kind){ need('tally'); const o=omap[id]; if(!o) throw new Error('Unknown order');
+  if(!TALLY_KINDS[kind]) throw new Error('Unknown Tally voucher');
+  if(o.tally || o.ch==='tally') throw new Error('This order came from Tally, so it is already there');
+  if(o.st==='Cancelled') throw new Error('This order is cancelled');
+  if(kind==='so' && !['Confirmed','Picking','Picked','Packed','Dispatched','Delivered'].includes(o.st)) throw new Error('Confirm the order first');
+  if(kind==='inv' && !o.disp) throw new Error('Dispatch the order first. The invoice is made at dispatch');
+  if(!E.tallyReady()) throw new Error('Set up the Tally connection first');
+  const t=(o.tallyOut=o.tallyOut||{}); const was=t[kind]||{};
+  t[kind]=Object.assign({}, was, {st:'queued', at:nowFn(), err:''}); touch(o); save(); return t[kind];
+};
+const ymd = ts=>{ const d=new Date(ts); return d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0'); };
+E.tallyDate = ymd;
+/* The voucher the connector turns into Tally XML. Every amount is rounded to paise, taxes are summed by ledger,
+   and the total is the sum of the parts, so Tally's debit and credit match. */
+E.tallyVoucher = function(o, kind){
+  const t=E.tallyCfg(), c=cmap[o.cust]; if(!c) throw new Error('The customer of '+o.id+' is missing');
+  if(c.id==='C000') throw new Error('Walk-in counter sales are not sent to Tally. Record them in Tally as cash sales');
+  const isInv = kind==='inv'; if(isInv && !o.disp) throw new Error(o.id+' has not been dispatched, so it has no invoice yet');
+  const pos = E.placeOfSupply(o), inter = pos.inter;
+  const salesL = inter && t.salesLedgerInter ? t.salesLedgerInter : t.salesLedger;
+  const items=[], tax={};
+  (o.lines||[]).forEach(l=>{ const p=pmap[l.sku]; const q = isInv ? shipQty(o,l) : l.q; if(!(q>0)) return;
+    if(!p) throw new Error('Item '+l.sku+' on '+o.id+' is missing');
+    const amount = r2(q*l.price);
+    items.push({name:p.tallyItem||p.name, qty:Math.round(q*1000)/1000, unit:p.tallyUnit||p.sellUnit||'nos', rate:r2(l.price), amount, ledger:salesL, gstRate:+l.gst||0, sku:p.sku});
+    const g=+l.gst||0; if(!g) return;
+    const put=(name, rate)=>{ const n=String(name).replace(/\{rate\}/g, String(rate)); tax[n]=(tax[n]||0)+amount*rate/100; };
+    if(inter) put(t.igst, g); else { put(t.cgst, g/2); put(t.sgst, g/2); }
+  });
+  if(!items.length) throw new Error(o.id+' has no quantities to send');
+  const ledgers = Object.keys(tax).map(n=>({name:n, amount:r2(tax[n])})).filter(x=>x.amount);
+  let total = r2(items.reduce((a,i)=>a+i.amount,0) + ledgers.reduce((a,l)=>a+l.amount,0));
+  if(t.roundOff){ const rr=Math.round(total), d=r2(rr-total); if(d){ ledgers.push({name:t.roundOff, amount:d}); total=rr; } }
+  const v = {voucherType: isInv ? t.invoiceType : t.orderType, action:'Create',
+    remoteId:'LoopShift-'+((LS.ED&&LS.ED.id)||'app')+'-'+o.id+'-'+kind,
+    date: ymd(isInv ? o.disp.ts : (o.confirmedAt||o.ts)), number: isInv ? (o.disp.invoice||o.id) : o.id,
+    reference: o.ref || o.id, party: c.tally||c.name, partyGstin: c.gstin||'', placeOfSupply: pos.state||'',
+    narration: ('LoopShift '+o.id+(o.note?' · '+o.note:'')).slice(0,500), godown: t.godown,
+    items: items.map(i=>{ const x=Object.assign({}, i); delete x.sku; return x; }), ledgers, total};
+  if(isInv){ v.dueDate = o.disp.due ? ymd(o.disp.due) : ''; v.creditDays = o.disp.terms!=null ? +o.disp.terms : E.termsDays(c); if(!v.dueDate) delete v.dueDate; }
+  const prev = o.tallyOut && o.tallyOut[kind];
+  if(prev && prev.sig) v.action = 'Alter';   // already in Tally: a later send changes that voucher
+  return v;
+};
+const tallySig = v=>JSON.stringify([v.voucherType, v.date, v.number, v.party, v.items, v.ledgers, v.total]);
+E.tallySig = tallySig;
+/* has the order changed since it went to Tally? */
+E.tallyChanged = function(o, kind){ const x=o.tallyOut&&o.tallyOut[kind]; if(!x || x.st!=='sent' || !x.sig) return false; try{ return tallySig(E.tallyVoucher(o,kind))!==x.sig; }catch(e){ return false; } };
+/* what to send now: queued vouchers (and failed ones, when retrying) */
+E.tallyPending = function(withFailed){ const out=[];
+  W.orders.forEach(o=>{ const t=o.tallyOut; if(!t) return; Object.keys(TALLY_KINDS).forEach(k=>{ const x=t[k]; if(x && (x.st==='queued' || (withFailed && x.st==='failed'))) out.push({id:o.id, kind:k}); }); });
+  return out;
+};
+E.tallyCounts = function(){ const n={queued:0, sent:0, failed:0}; W.orders.forEach(o=>{ const t=o.tallyOut; if(t) Object.keys(TALLY_KINDS).forEach(k=>{ if(t[k] && n[t[k].st]!=null) n[t[k].st]++; }); }); return n; };
+/* record what happened to one send. res is the connector's answer, or {offline:true, err} when it could not be reached */
+E.tallyResult = function(id, kind, v, res){ need('tally');
+  const o=omap[id]; if(!o) return; const t=(o.tallyOut=o.tallyOut||{}); const was=t[kind]||{};
+  const x = {st:'queued', at:nowFn(), tries:(was.tries||0)+1, vt:v&&v.voucherType||was.vt||'', vno:v&&v.number||was.vno||''};
+  if(res && res.ok){ x.st='sent'; x.sig=tallySig(v); x.vchId=res.lastVchId||was.vchId||''; x.err=''; x.tries=0;
+    tallyNote((res.duplicate?'Already in Tally: ':(v.action==='Alter'?'Changed in Tally: ':'Sent to Tally: '))+x.vt+' '+x.vno, o.id+' · '+(cmap[o.cust]||{}).name+' · ₹'+v.total, true, o.id);
+  } else if(res && res.offline){ x.st='queued'; x.err=String(res.err||'Connector not reachable').slice(0,300); if(was.sig) x.sig=was.sig;
+    if(!was.err || was.st!=='queued') tallyNote('Waiting for the connector: '+x.vt+' '+x.vno, x.err, false, o.id);
+  } else { x.st='failed'; x.err=((res&&res.messages&&res.messages.join(' · '))||(res&&res.err)||'Tally refused it').slice(0,600); if(was.sig) x.sig=was.sig;
+    tallyNote('Tally refused '+x.vt+' '+x.vno, x.err, false, o.id); }
+  t[kind]=x; touch(o); save(); return x;
+};
+/* link LoopShift customers and items to Tally ledgers and stock items (names that differ) */
+E.tallyLink = function(spec){ need('tally'); let nc=0, ni=0;
+  batch(()=>{
+    (spec.customers||[]).forEach(([cid, ledger])=>{ const c=cmap[cid]; if(!c || !ledger) return; ledger=String(ledger).slice(0,200);
+      const ov=st.custOv[cid]=st.custOv[cid]||{}; ov.tally = ledger===c.name ? '' : ledger; c.tally=ov.tally;
+      const n=st.newCustomers.find(x=>x.id===cid); if(n) n.tally=ov.tally; nc++; });
+    (spec.items||[]).forEach(([sku, name, unit])=>{ const p=pmap[sku]; if(!p || !name) return;
+      const ov=st.prodOv[sku]=st.prodOv[sku]||{}; ov.tallyItem = String(name).slice(0,200); ov.tallyUnit = String(unit||'').slice(0,30);
+      p.tallyItem=ov.tallyItem; p.tallyUnit=ov.tallyUnit; const n=st.newProducts.find(x=>x.sku===sku); if(n){ n.tallyItem=ov.tallyItem; n.tallyUnit=ov.tallyUnit; } ni++; });
+    if(nc||ni){ tallyNote('Linked to Tally', (nc?nc+' customer'+(nc===1?'':'s'):'')+(nc&&ni?' and ':'')+(ni?ni+' item'+(ni===1?'':'s'):''), true); log('Linked records to Tally', nc+' customers, '+ni+' items'); }
+  });
+  return {customers:nc, items:ni};
+};
 
 /* ---------------- bulk import: products, customers and sales orders from Tally ----------------
    Every import is two steps. check*() reads the rows and returns, row by row, what would happen and what is wrong,
@@ -1302,6 +1431,7 @@ function confirm(o){
     if(r<l.q){ l.short = Math.round((l.q-r)*1000)/1000; shorts.push(pmap[l.sku].name+' short by '+l.short); } else delete l.short;
   });
   o.st='Confirmed'; o.confirmedAt=nowFn();
+  tallyQueue(o,'so');
   hist(o, 'Confirmed and stock reserved'+(shorts.length?' ('+shorts.length+' line'+(shorts.length>1?'s':'')+' short)':''));
   return shorts;
 }
@@ -1346,7 +1476,9 @@ E.cancel = function(id, reason){
   need('orders_cancel');
   const o=omap[id]; if(['Dispatched','Delivered','Cancelled'].includes(o.st)) throw new Error('Order is already '+o.st);
   if(LIVE.has(o.st)) release(o,'Order cancelled');
-  o.st='Cancelled'; o.cancelReason=reason||''; hist(o,'Cancelled'+(reason?': '+reason:'')); touch(o);
+  o.st='Cancelled'; o.cancelReason=reason||''; hist(o,'Cancelled'+(reason?': '+reason:''));
+  if(o.tallyOut) Object.keys(o.tallyOut).forEach(k=>{ const x=o.tallyOut[k]; if(!x) return; if(x.st==='sent') x.cancelInTally=true; else if(x.st==='queued'||x.st==='failed') x.st='skipped'; });
+  touch(o);
   log('Cancelled order', o.id+(reason?' · '+reason:''), o.id); save();
 };
 E.startPicking = function(id, by){
@@ -1410,6 +1542,7 @@ E.dispatch = function(id, rec){
   o.disp = {ts:nowFn(), vehicle:rec.vehicle||'', driver:rec.driver||'', invoice:(E.org().invPrefix||'INV-')+o.id.slice(4)};
   o.st='Dispatched'; hist(o,'Dispatched'+(rec.vehicle?' in '+rec.vehicle:''));
   const c=cmap[o.cust]; if(c){ o.disp.terms=E.termsDays(c); o.disp.due=E.dueDate(o.disp.ts, o.disp.terms); }
+  tallyQueue(o,'inv');
   if(c && c.id!=='C000'){ c.outstanding=(c.outstanding||0)+E.orderTotals(o).total; (st.custOv[c.id]=st.custOv[c.id]||{}).outstanding=c.outstanding; }
   touch(o); log('Dispatched order', o.id+' · '+(rec.vehicle||''), o.id); save();
 };
