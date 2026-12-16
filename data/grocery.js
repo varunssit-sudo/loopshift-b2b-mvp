@@ -27,6 +27,7 @@ const CATS = [
   {id:'CLN',name:'Cleaning supplies',hi:'सफ़ाई',col:'#26a69a'}
 ];
 LS.CATS = CATS;
+LS.SHELF = {RIC:540,FLR:120,DAL:365,OIL:270,SPW:540,SPG:300,SUG:720,TEA:365,DRY:21,DFR:240,SAU:270,FRZ:180,PKD:180}; // demo: typical shelf life in days by category
 
 /* name | hindi | aliases (comma) | price per base unit (₹/kg, ₹/L or ₹/pc) | gst% | variants "size+unit sellunit" */
 const ITEMS = {

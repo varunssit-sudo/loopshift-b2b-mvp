@@ -1,6 +1,7 @@
 /* LoopShift Commerce: turns the app's data into database rows and back.
-   Each row is [kind, id, data]. Kinds: product, customer, order, movement, special, learning,
-   audit, setting (cfg, roles, org, counters). Saving only sends the rows that changed since the last save.
+   Each row is [kind, id, data]. Kinds: product, customer, order, movement, special, specialPct, custItems,
+   vendor, po, learning, audit, setting (cfg, roles, org, groups, counters). The app keeps the company profile, logo and item groups
+   in cfg; here they are saved as the org and groups settings. Saving only sends the rows that changed since the last save.
    Photos of handwritten notes are not stored. */
 (function(root){
 'use strict';
@@ -14,14 +15,23 @@ function fromState(st){
   Object.values(st.orders||{}).forEach(o=>{ const d=Object.assign({}, o); delete d.image; add('order', o.id, d); });
   (st.txns||[]).forEach((t,i)=>{ const d=Object.assign({}, t); delete d.id; add('movement', 'm'+pad(i+1, 7), d); });
   for(const cid in (st.special||{})) for(const sku in st.special[cid]){ const v=st.special[cid][sku]; if(v!=null) add('special', cid+'|'+sku, {cust:cid, sku, price:v}); }
+  for(const cid in (st.specialPct||{})) for(const sku in st.specialPct[cid]){ const v=st.specialPct[cid][sku]; if(v!=null) add('specialPct', cid+'|'+sku, {cust:cid, sku, pct:v}); }
+  for(const cid in (st.custItems||{})) add('custItems', cid, {cust:cid, items:st.custItems[cid]||{}});
+  (st.vendors||[]).forEach(v=>add('vendor', v.id, v));
+  (st.pos||[]).forEach(p=>add('po', p.id, p));
   (st.learn||[]).forEach((l,i)=>add('learning', 'l'+pad(i+1, 6), l));
   // audit is newest first and capped, so key it by time to keep ids stable
   const seen = {};
   (st.audit||[]).slice().reverse().forEach(a=>{ const k=pad(a.ts||0, 14); seen[k]=(seen[k]||0)+1; add('audit', k+'-'+seen[k], a); });
-  add('setting', 'cfg', Object.assign({}, st.cfg||{}));
+  // company profile and logo go in the 'org' setting, item groups in 'groups', so each needs its own permission
+  const cfg=Object.assign({}, st.cfg||{}); const org=Object.assign({}, st.org||{});
+  if(cfg.org!==undefined){ org.profile=cfg.org; delete cfg.org; } if(cfg.orgLogo!==undefined){ org.logo=cfg.orgLogo; delete cfg.orgLogo; }
+  const groups=cfg.groups; delete cfg.groups;
+  add('setting', 'cfg', cfg);
   add('setting', 'roles', Object.assign({}, st.roles||{}));
-  if(st.org) add('setting', 'org', Object.assign({}, st.org));
-  add('setting', 'counters', {nextOrderNumber:st.seq, nextReceiptNumber:st.grn, nextAdjustmentNumber:st.adj, startedAt:st.t0, aliases:st.aliases||{}});
+  if(Object.keys(org).length) add('setting', 'org', org);
+  if(groups) add('setting', 'groups', {list:groups});
+  add('setting', 'counters', {nextOrderNumber:st.seq, nextReceiptNumber:st.grn, nextAdjustmentNumber:st.adj, startedAt:st.t0, aliases:st.aliases||{}, nextVendor:st.venSeq, nextPO:st.poSeq, nextPayment:st.paySeq, nextGroup:st.groupSeq});
   return rows;
 }
 
@@ -36,14 +46,19 @@ function toState(rows){
   st.newOrderIds = Object.keys(st.orders);
   st.txns = list('movement');
   list('special').forEach(s=>{ (st.special[s.cust]=st.special[s.cust]||{})[s.sku]=s.price; });
+  list('specialPct').forEach(s=>{ st.specialPct=st.specialPct||{}; (st.specialPct[s.cust]=st.specialPct[s.cust]||{})[s.sku]=s.pct; });
+  list('custItems').forEach(c=>{ st.custItems=st.custItems||{}; st.custItems[c.cust]=c.items||{}; });
+  st.vendors = list('vendor'); st.pos = list('po');
   st.learn = list('learning');
   st.audit = list('audit').reverse();
   const set = {}; (by.setting||[]).forEach(([id,d])=>set[id]=d);
   st.cfg = set.cfg||{};
   st.roles = set.roles||{};
-  if(set.org) st.org = set.org;
+  if(set.org){ const o=Object.assign({}, set.org); if(o.profile!==undefined){ st.cfg.org=o.profile; delete o.profile; } if(o.logo!==undefined){ st.cfg.orgLogo=o.logo; delete o.logo; } if(Object.keys(o).length) st.org=o; }
+  if(set.groups && Array.isArray(set.groups.list)) st.cfg.groups=set.groups.list;
   const k = set.counters||{};
   st.seq = +k.nextOrderNumber||null; st.grn = +k.nextReceiptNumber||null; st.adj = +k.nextAdjustmentNumber||null; st.t0 = +k.startedAt||null; st.aliases = k.aliases||{};
+  ['venSeq','nextVendor','poSeq','nextPO','paySeq','nextPayment','groupSeq','nextGroup'].reduce((a,x,i,arr)=>{ if(i%2===0 && k[arr[i+1]]!=null) st[x]=+k[arr[i+1]]; return a; }, 0);
   const maxNum = (arr, re)=>arr.reduce((m,x)=>{ const r=re.exec(x||''); return r?Math.max(m,+r[1]+1):m; }, 0);
   st.seq = Math.max(st.seq||10001, maxNum(st.newOrderIds, /^ORD-(\d+)$/));
   st.grn = Math.max(st.grn||1, maxNum(st.txns.map(t=>t.ref), /^GRN-(\d+)$/));

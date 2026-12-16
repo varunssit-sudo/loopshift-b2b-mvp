@@ -73,13 +73,17 @@ alter table public.members add column if not exists perms text[];
 
 create table if not exists public.records (
   business_id uuid not null references public.businesses(id) on delete cascade,
-  kind text not null check (kind in ('product','customer','order','movement','special','learning','audit','setting')),
+  kind text not null check (kind in ('product','customer','order','movement','special','specialPct','custItems','vendor','po','learning','audit','setting')),
   id text not null check (length(id) between 1 and 200),
   data jsonb not null,
   updated_at timestamptz not null default now(),
   updated_by text,
   primary key (business_id, kind, id)
 );
+-- an older copy of this file allowed fewer kinds
+alter table public.records drop constraint if exists records_kind_check;
+alter table public.records add constraint records_kind_check
+  check (kind in ('product','customer','order','movement','special','specialPct','custItems','vendor','po','learning','audit','setting'));
 create index if not exists records_business_idx on public.records(business_id);
 
 alter table public.app_settings enable row level security;
@@ -117,7 +121,7 @@ create or replace function public.all_perms() returns text[]
 language sql immutable set search_path = '' as $$
   select array['dashboard','orders_view','orders_create','orders_review','orders_price','orders_approve','orders_credit',
     'orders_cancel','warehouse_pick','warehouse_dispatch','products_view','products_edit','prices_edit','customers_view',
-    'customers_edit','inventory_view','inventory_adjust','intel','reports','import','export','org','config','audit']
+    'customers_edit','credit','inventory_view','inventory_adjust','purchase','intel','reports','import','export','org','config','audit']
 $$;
 create or replace function public.builtin_role_perms(p_role text) returns text[]
 language sql immutable set search_path = '' as $$
@@ -125,7 +129,7 @@ language sql immutable set search_path = '' as $$
     when 'Sales desk' then array['dashboard','orders_view','orders_create','orders_review','orders_price','orders_approve',
       'orders_cancel','products_view','products_edit','prices_edit','customers_view','customers_edit','inventory_view','reports','import','export']
     when 'Inventory manager' then array['dashboard','products_view','products_edit','prices_edit','inventory_view',
-      'inventory_adjust','intel','reports','import','export']
+      'inventory_adjust','purchase','intel','reports','import','export']
     when 'Warehouse' then array['warehouse_pick','warehouse_dispatch','inventory_view','export']
   end
 $$;
@@ -182,12 +186,24 @@ begin
     end if;
     v_need := array['products_edit']; v_what := 'add, edit or remove products';
   elsif p_kind = 'customer' then
+    -- payment terms and credit limit need the credit permission; the discount on all items needs prices_edit
+    if p_old is not null and p_new is not null and v_keys && array['credit','terms'] and not p_perms && array['credit'] then
+      return 'You don''t have permission to change payment terms or credit limits'; end if;
+    if p_old is not null and p_new is not null and 'disc' = any(v_keys) and not p_perms && array['prices_edit'] then
+      return 'You don''t have permission to change prices'; end if;
+    if p_old is not null and p_new is not null and v_keys <@ array['disc'] then return null; end if;
     if p_old is not null and p_new is not null and v_keys <@ array['outstanding'] then
       v_need := array['customers_edit','warehouse_dispatch'];
     else v_need := array['customers_edit']; end if;
     v_what := 'add or edit customers';
   elsif p_kind = 'special' then
     v_need := case when p_new is null then array['prices_edit'] else array['prices_edit','orders_approve'] end; v_what := 'change customer prices';
+  elsif p_kind = 'specialPct' then
+    v_need := array['prices_edit']; v_what := 'change customer prices';
+  elsif p_kind = 'custItems' then
+    v_need := array['customers_edit']; v_what := 'change a customer''s item list';
+  elsif p_kind in ('vendor','po') then
+    v_need := array['purchase']; v_what := 'change vendors or purchase orders';
   elsif p_kind = 'learning' then
     v_need := case when p_new is null then array['orders_review'] else array['orders_create','orders_review'] end; v_what := 'change what the handwriting reader has learned';
   elsif p_kind = 'audit' then
@@ -210,6 +226,7 @@ begin
       return null;
     end if;
     if p_id = 'org' then v_need := array['org']; v_what := 'edit the organization profile';
+    elsif p_id = 'groups' then v_need := array['products_edit']; v_what := 'change item groups';
     else return 'Only an owner can change '||p_id; end if;
   elsif p_kind = 'order' then
     if p_new is null then return 'Only an owner can remove orders'; end if;

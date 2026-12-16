@@ -27,6 +27,7 @@ const CATS = [
   {id:'CON',name:'Lab consumables',hi:'उपभोग्य सामग्री',col:'#b9a98a',group:'General'}
 ];
 LS.CATS = CATS;
+LS.SHELF = {ACD:1095,SLT:1460,ORG:1095,IND:540,CON:730}; // typical shelf life in days for sample items; glassware, hardware and physics items do not expire
 
 /* name | hindi | aliases (comma) | price per base unit (₹/kg, ₹/L or ₹/pc) | gst% | variants "size+unit sellunit"
    Grades: AR = analytical reagent, LR = laboratory reagent. */
