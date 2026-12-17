@@ -9,7 +9,7 @@ Each edition is a small profile (`editions/grocery.js`, `editions/lab.js`) plus 
 
 No build step. Open `index.html` through any static host (GitHub Pages here). It works two ways:
 
-- **Demo** (the default, and always one click away): sample data, kept in the browser's local storage. **Configuration → Refresh demo data** rebuilds it up to today.
+- **Demo** (the default, and always one click away): sample data, kept in the browser's local storage. **Configuration → Refresh demo data** rebuilds it up to today. A link ending in `?demo` (`/?demo` for grocery, `/lab/?demo` for lab) opens straight into the demo with no sign-in screen; **Sign in** in the demo's header goes back to the sign-in screen.
 - **Signed in with a shared database** (once `config.js` has a Supabase project): people sign in with their email, each business starts empty, and its data is saved to the database where only its members can read it. See [Sign-in and the shared database](#sign-in-and-the-shared-database).
 
 ## What's in it

@@ -34,9 +34,12 @@ C.rpc = rpc;
 function redirectTo(){ return location.origin + location.pathname; }
 
 /* ---------- start ---------- */
+/* A link with ?demo (for example …/loopshift-b2b-mvp/?demo or …/lab/?demo) opens straight into the demo with sample data, no sign-in screen. */
+function demoAsked(){ try{ return new URLSearchParams(location.search).has('demo'); }catch(e){ return false; } }
+function withoutDemo(){ let q=''; try{ const p=new URLSearchParams(location.search); p.delete('demo'); q=p.toString(); }catch(e){} return location.pathname+(q?'?'+q:''); }
 C.start = async function(){
   if(!C.enabled){ UI.start(); return; }
-  if(localStorage.getItem(MODE_KEY)==='demo'){ startDemo(); return; }
+  if(demoAsked() || localStorage.getItem(MODE_KEY)==='demo'){ startDemo(); return; }
   if(!window.supabase || !window.supabase.createClient){ gate(`<h1>Sign in</h1><p class="small bad-t">The sign-in code didn't load. Check your internet connection and reload the page.</p>${demoLink()}`); return; }
   sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, {auth:{storageKey:'loopshift-auth', persistSession:true, autoRefreshToken:true, detectSessionInUrl:true, flowType:'pkce'}});
   sb.auth.onAuthStateChange((ev)=>{ if(ev==='PASSWORD_RECOVERY'){ recovering = true; setTimeout(showNewPassword, 0); } });
@@ -55,7 +58,7 @@ function startDemo(){
   if(who && !document.getElementById('to-signin')){ const b=document.createElement('button'); b.className='btn sm'; b.id='to-signin'; b.dataset.act='cloud-to-signin'; b.textContent='Sign in'; who.after(b); }
 }
 UI.A['cloud-demo'] = ()=>{ closeGate(); startDemo(); };
-UI.A['cloud-to-signin'] = ()=>{ localStorage.removeItem(MODE_KEY); location.hash=''; location.reload(); };
+UI.A['cloud-to-signin'] = ()=>{ localStorage.removeItem(MODE_KEY); location.replace(withoutDemo()); };
 
 /* ---------- sign-in screens ---------- */
 function gate(html){
